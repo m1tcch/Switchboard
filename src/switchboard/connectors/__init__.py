@@ -29,5 +29,5 @@ def _load() -> None:
         return
     _loaded = True
     import importlib
-    for mod in ("elastic", "sentinel"):
+    for mod in ("elastic", "sentinel", "splunk"):
         importlib.import_module(f"{__name__}.{mod}")

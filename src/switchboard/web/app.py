@@ -42,8 +42,11 @@ class Web:
     # ------------------------------------------------------------------ plumbing
     def render(self, request: Request, name: str, ctx: dict | None = None, status: int = 200) -> Response:
         sess = getattr(request.state, "session", None)
+        waiting = self.s.db.conn.execute(
+            "SELECT COUNT(*) FROM query q JOIN case_ c ON c.id=q.case_id "
+            "WHERE q.status='pending_approval' AND c.status='open'").fetchone()[0] if sess else 0
         base = {"csrf": sess["csrf"] if sess else None, "platforms": connectors.platforms(),
-                "approval_modes": APPROVAL_MODES}
+                "approval_modes": APPROVAL_MODES, "waiting_total": waiting}
         return self.templates.TemplateResponse(request, name, {**base, **(ctx or {})}, status_code=status)
 
     def error(self, request: Request, message: str, status: int = 400) -> Response:
@@ -78,6 +81,60 @@ class Web:
             return json.loads(raw)
         except json.JSONDecodeError as e:
             raise SwitchboardError(f"{label} must be valid JSON ({e.msg} at position {e.pos}).") from None
+
+    def config_from(self, form, cn, platform: str) -> dict:
+        """The platform's setup fields (cfg_<platform>_<name>), then any advanced JSON merged on top."""
+        out: dict[str, Any] = {}
+        for f in cn.config_fields:
+            key, kind = f"cfg_{platform}_{f['name']}", f.get("type", "text")
+            if kind == "bool":
+                if f"{key}__present" in form:  # unticked checkboxes are not posted
+                    out[f["name"]] = form.get(key) == "on"
+                continue
+            raw = (form.get(key) or "").strip()
+            if not raw:
+                continue
+            if kind == "number":
+                try:
+                    out[f["name"]] = float(raw)
+                except ValueError:
+                    raise SwitchboardError(f"{f['label']} must be a number.") from None
+            else:
+                out[f["name"]] = {"true": True, "false": False}.get(raw, raw) if kind == "select" else raw
+        extra = self.jfield(form, "config", "Advanced config", {})
+        if not isinstance(extra, dict):
+            raise SwitchboardError("Advanced config must be a JSON object.")
+        return {**out, **extra}
+
+    @staticmethod
+    def policy_from(form) -> dict | None:
+        """Policy number fields (pol_<name>; blank = inherit), or legacy JSON in `policy`. None = not posted."""
+        from ..policy import Policy
+        names = list(Policy().as_dict())
+        if not any(f"pol_{n}" in form for n in names):
+            return Web.jfield(form, "policy", "Policy", {}) if "policy" in form else None
+        out = {}
+        for n in names:
+            raw = (form.get(f"pol_{n}") or "").strip()
+            if raw:
+                if not raw.isdigit():
+                    raise SwitchboardError(f"{n.replace('_', ' ')} must be a whole number.")
+                out[n] = int(raw)
+        return out
+
+    @staticmethod
+    def headers_from(form) -> dict:
+        raw = (form.get("extra_headers") or "").strip()
+        if raw.startswith("{"):
+            return Web.jfield(form, "extra_headers", "Extra headers", {})
+        out = {}
+        for line in raw.splitlines():
+            if line.strip():
+                name, sep, value = line.partition(":")
+                if not sep or not name.strip():
+                    raise SwitchboardError(f"Extra header line {line.strip()!r} must look like 'Name: value'.")
+                out[name.strip()] = value.strip()
+        return out
 
     # ------------------------------------------------------------------ login
     async def login_page(self, request: Request) -> Response:
@@ -124,18 +181,26 @@ class Web:
         self.repo.create_case(cid, (form.get("title") or "").strip(), form.get("approval_mode") or "manual", ACTOR)
         return RedirectResponse(f"/cases/{cid}", 303)
 
+    def policy_fields(self, current: dict | None, inherited: dict | None = None) -> list[dict]:
+        labels = {"default_range_hours": "Default time range (hours)", "max_range_days": "Maximum time range (days)",
+                  "concurrency": "Queries at once per connection", "rate_per_min": "Queries per minute per connection"}
+        base = inherited or self.s.engine.policy_for({"policy": {}}, None).as_dict()
+        return [{"name": n, "label": labels.get(n, n), "value": (current or {}).get(n), "inherit": base[n]}
+                for n in base]
+
     async def case(self, request: Request) -> Response:
         cid = request.path_params["cid"]
         case = self.repo.get_case(cid)
         return self.render(request, "case.html", {
             "case": case, "connections": self.repo.list_connections(cid),
             "pending": len(self.s.engine.pending(cid)), "keys": self.repo.list_agent_keys(cid),
-            "policy_json": json.dumps(case["policy"] or {}, indent=2)})
+            "policy_fields": self.policy_fields(case["policy"]),
+            "setup": {p: connectors.get(p) for p in connectors.platforms()}})
 
     async def case_settings(self, request: Request, form) -> Response:
         cid = request.path_params["cid"]
         self.repo.update_case(cid, ACTOR, title=form.get("title"), approval_mode=form.get("approval_mode"),
-                              policy=self.jfield(form, "policy", "Policy", {}))
+                              policy=self.policy_from(form) or {})
         return RedirectResponse(f"/cases/{cid}", 303)
 
     async def close_case(self, request: Request, form) -> Response:
@@ -147,8 +212,10 @@ class Web:
     async def create_connection(self, request: Request, form) -> Response:
         cid = request.path_params["cid"]
         name = (form.get("name") or "").strip()
-        self.repo.create_connection(cid, name, form.get("platform") or "", self.jfield(form, "config", "Config", {}),
-                                    form.get("auth_method") or "", ACTOR)
+        platform = form.get("platform") or ""
+        cn = connectors.get(platform)
+        method = form.get(f"auth_{platform}") or form.get("auth_method") or ""
+        self.repo.create_connection(cid, name, platform, self.config_from(form, cn, platform), method, ACTOR)
         return RedirectResponse(f"/cases/{cid}/connections/{name}", 303)
 
     async def connection(self, request: Request) -> Response:
@@ -159,21 +226,24 @@ class Web:
         return self.render(request, "connection.html", {
             "case": self.repo.get_case(cid), "conn": conn, "connector": cn, "fields": fields,
             "config_json": json.dumps(conn["config"], indent=2),
-            "extra_headers_json": json.dumps(conn["caller"].get("extra_headers") or {}, indent=2),
-            "policy_json": json.dumps(conn["policy"] or {}, indent=2),
+            "extra_headers_text": "\n".join(f"{k}: {v}" for k, v in (conn["caller"].get("extra_headers") or {}).items()),
+            "policy_fields": self.policy_fields(conn["policy"]),
             "probe_json": json.dumps(conn["probe"], indent=2, default=str) if conn["probe"] else None,
             "pending": (self.pending.get(conn["id"]) or {}).get("public"),
             "default_ua": __import__("switchboard.caller", fromlist=["DEFAULT_UA"]).DEFAULT_UA})
 
     async def update_connection(self, request: Request, form) -> Response:
         cid, name = request.path_params["cid"], request.path_params["name"]
-        caller: dict[str, Any] = {"extra_headers": self.jfield(form, "extra_headers", "Extra headers", {}),
+        caller: dict[str, Any] = {"extra_headers": self.headers_from(form),
                                   "client_hints": form.get("client_hints", "on") == "on"}
         if (form.get("user_agent") or "").strip():
             caller["user_agent"] = form["user_agent"].strip()
         mode = form.get("approval_mode") or None
-        self.repo.update_connection(cid, name, ACTOR, config=self.jfield(form, "config", "Config", {}), caller=caller,
-                                    policy=self.jfield(form, "policy", "Policy", {}), approval_mode=mode)
+        conn = self.repo.get_connection(cid, name)
+        policy = self.policy_from(form)
+        self.repo.update_connection(cid, name, ACTOR, config=self.config_from(form, connectors.get(conn["platform"]),
+                                                                              conn["platform"]),
+                                    caller=caller, policy=policy if policy is not None else {}, approval_mode=mode)
         return RedirectResponse(f"/cases/{cid}/connections/{name}", 303)
 
     def _probe(self, conn: dict) -> None:
@@ -236,19 +306,26 @@ class Web:
     # ------------------------------------------------------------------ agent keys
     async def keys(self, request: Request) -> Response:
         cid = request.path_params["cid"]
-        return self.render(request, "keys.html", {"case": self.repo.get_case(cid), "keys": self.repo.list_agent_keys(cid)})
+        return self.render(request, "keys.html", {"case": self.repo.get_case(cid), "keys": self.repo.list_agent_keys(cid),
+                                                  "models": self._models()})
+
+    def _models(self) -> list[str]:
+        from .. import metrics
+        return list(metrics.prices_and_default(self.s.db)[0])
 
     async def create_key(self, request: Request, form) -> Response:
         cid = request.path_params["cid"]
         label = (form.get("label") or "").strip() or "agent"
-        key = self.repo.create_agent_key(cid, label, ACTOR)
+        model = (form.get("model") or "").strip() or None
+        key = self.repo.create_agent_key(cid, label, ACTOR, model=model)
         host = self.s.settings.bind if self.s.settings.bind not in ("0.0.0.0", "::") else "127.0.0.1"
         scheme = "https" if self.s.settings.tls else "http"
         snippet = json.dumps({"mcpServers": {"switchboard": {
             "type": "http", "url": f"{scheme}://{host}:{self.s.settings.mcp_port}/mcp",
-            "headers": {"Authorization": "Bearer ${SWITCHBOARD_AGENT_KEY}"}}}}, indent=2)
+            "headers": {"Authorization": "Bearer ${SWITCHBOARD_AGENT_KEY}",
+                        **({"X-Switchboard-Model": model} if model else {})}}}}, indent=2)
         return self.render(request, "keys.html", {"case": self.repo.get_case(cid), "keys": self.repo.list_agent_keys(cid),
-                                                  "new_key": key, "snippet": snippet})
+                                                  "new_key": key, "snippet": snippet, "models": self._models()})
 
     async def revoke_key(self, request: Request, form) -> Response:
         cid = request.path_params["cid"]
@@ -260,23 +337,53 @@ class Web:
 
     # ------------------------------------------------------------------ global settings
     async def settings(self, request: Request) -> Response:
-        from ..metrics import DEFAULT_PRICES
+        from .. import metrics
+        prices, default = metrics.prices_and_default(self.s.db)
+        current = self.repo.get_setting("policy", {})
         return self.render(request, "settings.html", {
-            "policy_json": json.dumps(self.repo.get_setting("policy", {}), indent=2),
-            "effective": self.s.engine.policy_for({"policy": {}}, None).as_dict(),
-            "prices_json": json.dumps(self.repo.get_setting("model_prices", DEFAULT_PRICES), indent=2),
-            "cost_model": self.repo.get_setting("cost_model") or ""})
+            "policy_fields": self.policy_fields(current, __import__("switchboard.policy", fromlist=["Policy"]).Policy().as_dict()),
+            "prices": prices, "cost_model": default})
+
+    @staticmethod
+    def prices_from(form) -> dict:
+        """Price table rows price_model_N / price_in_N / price_out_N (blank model = row removed), or legacy JSON."""
+        from ..metrics import DEFAULT_PRICES
+        if form.get("restore_prices") == "on":
+            return dict(DEFAULT_PRICES)
+        if not any(k.startswith("price_model_") for k in form.keys()):
+            prices = Web.jfield(form, "model_prices", "Model prices", {})
+            if not isinstance(prices, dict) or not all(
+                    isinstance(v, dict) and isinstance(v.get("input_per_mtok"), (int, float)) for v in prices.values()):
+                raise SwitchboardError('Model prices must look like {"model": {"input_per_mtok": 3.0}}.')
+            return prices
+        out: dict[str, dict] = {}
+        rows = sorted({k.rsplit("_", 1)[1] for k in form.keys() if k.startswith("price_model_")}, key=int)
+        for i in rows:
+            model = (form.get(f"price_model_{i}") or "").strip()
+            if not model:
+                continue
+            entry = {}
+            for key, field in (("in", "input_per_mtok"), ("out", "output_per_mtok")):
+                raw = (form.get(f"price_{key}_{i}") or "").strip()
+                if raw:
+                    try:
+                        entry[field] = float(raw)
+                    except ValueError:
+                        raise SwitchboardError(f"Price for {model} must be a number.") from None
+            if "input_per_mtok" not in entry:
+                raise SwitchboardError(f"{model} needs an input price.")
+            out[model] = entry
+        if not out:
+            raise SwitchboardError("Keep at least one model in the price table.")
+        return out
 
     async def save_settings(self, request: Request, form) -> Response:
         from ..policy import Policy
-        policy = self.jfield(form, "policy", "Policy", {})
+        policy = self.policy_from(form) or {}
         Policy.merge(policy)
-        prices = self.jfield(form, "model_prices", "Model prices", {})
-        if not isinstance(prices, dict) or not all(isinstance(v, dict) and isinstance(v.get("input_per_mtok"), (int, float))
-                                                   for v in prices.values()):
-            raise SwitchboardError('Model prices must look like {"model": {"input_per_mtok": 3.0}}.')
-        model = (form.get("cost_model") or "").strip() or next(iter(prices), None)
-        if prices and model not in prices:
+        prices = self.prices_from(form)
+        model = (form.get("cost_model") or "").strip() or None
+        if model is not None and model not in prices:
             raise SwitchboardError(f"Cost model must be one of {sorted(prices)}.")
         self.repo.set_setting("policy", policy, ACTOR)
         self.repo.set_setting("model_prices", prices, ACTOR)

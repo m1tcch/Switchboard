@@ -3,27 +3,101 @@
 from __future__ import annotations
 
 import json
+import re
 import math
+from datetime import datetime, timedelta
 from typing import Any
 
 from .util import utcnow
 
 
+# Approximates a BPE tokenizer without shipping one: words (camelCase split) ~1 token per 7 letters with the
+# leading space folded in, digits in groups of 3, punctuation runs ~1 token per 2 characters, whitespace runs 1.
+_TOKEN = re.compile(r" ?[A-Z]?[a-z]+| ?[A-Z]+(?![a-z])| ?\d{1,3}| ?[^\sA-Za-z\d]+|\s+")
+
+
 def estimate_tokens(obj: Any) -> int:
-    """Estimate only: characters of the JSON tool response / 4."""
+    """Estimate only: no model tokenizer is available offline. Tracks JSON-heavy tool output better than chars/4."""
     text = obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False, default=str)
-    return math.ceil(len(text) / 4)
+    n = 0
+    for m in _TOKEN.finditer(text):
+        t = m.group()
+        s = t.lstrip(" ") or t
+        if s[0].isalpha() and s.isascii():
+            n += 1 + (len(s) - 1) // 7
+        elif s[0].isdigit() or s.isspace():
+            n += 1
+        else:
+            n += (len(s) + 1) // 2
+    return n
 
 
 def record_usage(db, case_id: str, agent_key_id: int | None, tool: str, tokens: int,
-                 query_id: str | None = None) -> None:
+                 query_id: str | None = None, model: str | None = None, out_tokens: int = 0) -> None:
+    """tokens: what Switchboard returned (model input). out_tokens: the agent's call arguments (model output)."""
     with db.tx() as c:
-        c.execute("INSERT INTO usage(case_id, agent_key_id, tool, query_id, est_tokens, ts) VALUES(?,?,?,?,?,?)",
-                  (case_id, agent_key_id, tool, query_id, tokens, utcnow()))
+        c.execute("INSERT INTO usage(case_id, agent_key_id, tool, query_id, est_tokens, out_tokens, model, ts) "
+                  "VALUES(?,?,?,?,?,?,?,?)", (case_id, agent_key_id, tool, query_id, tokens, out_tokens, model, utcnow()))
 
-# USD per million input tokens; agent responses are input to the model. Editable in Settings.
-DEFAULT_PRICES = {"claude-opus": {"input_per_mtok": 5.0}, "claude-sonnet": {"input_per_mtok": 3.0},
-                  "claude-haiku": {"input_per_mtok": 1.0}}
+
+# USD per million tokens (Anthropic first-party API list prices, 2026-12-10). Cache reads default to 10% of
+# input. Family keys price unknown versions. Editable in Settings; add other vendors' models there.
+DEFAULT_PRICES = {
+    "claude-fable-5-2": {"input_per_mtok": 8.0, "output_per_mtok": 40.0},
+    "claude-fable-5-1": {"input_per_mtok": 10.0, "output_per_mtok": 50.0},
+    "claude-fable-5": {"input_per_mtok": 10.0, "output_per_mtok": 50.0},
+    "claude-fable": {"input_per_mtok": 8.0, "output_per_mtok": 40.0},
+    "claude-mythos-5-2": {"input_per_mtok": 8.0, "output_per_mtok": 40.0},
+    "claude-mythos-5-1": {"input_per_mtok": 10.0, "output_per_mtok": 50.0},
+    "claude-opus-5-6": {"input_per_mtok": 4.0, "output_per_mtok": 20.0},
+    "claude-opus-5-5": {"input_per_mtok": 4.0, "output_per_mtok": 20.0},
+    "claude-opus-5": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
+    "claude-opus-4-8": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
+    "claude-opus-4-7": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
+    "claude-opus-4-6": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
+    "claude-opus": {"input_per_mtok": 4.0, "output_per_mtok": 20.0},
+    "claude-sonnet-5-6": {"input_per_mtok": 2.0, "output_per_mtok": 10.0},
+    "claude-sonnet-5-5": {"input_per_mtok": 2.0, "output_per_mtok": 10.0},
+    "claude-sonnet-5": {"input_per_mtok": 2.0, "output_per_mtok": 10.0},
+    "claude-sonnet-4-6": {"input_per_mtok": 3.0, "output_per_mtok": 15.0},
+    "claude-sonnet": {"input_per_mtok": 2.0, "output_per_mtok": 10.0},
+    "claude-haiku-5-5": {"input_per_mtok": 0.10, "output_per_mtok": 0.50},
+    "claude-haiku-4-5": {"input_per_mtok": 1.0, "output_per_mtok": 5.0},
+    "claude-haiku": {"input_per_mtok": 0.10, "output_per_mtok": 0.50},
+}
+DEFAULT_MODEL = "claude-opus-5-6"
+SESSION_GAP_SECONDS = 30 * 60  # a pause this long is taken as a new agent session (empty context)
+CONTEXT_CAP = 150_000  # compaction trims context around here, so re-reads stop growing
+
+
+def price_for(prices: dict, model: str | None) -> tuple[str, dict] | None:
+    """Exact model id, else the longest price key it starts with (Bedrock/Vertex prefixes ignored)."""
+    if not model:
+        return None
+    m = model.strip().lower()
+    i = m.find("claude-")
+    m = m[i:] if i > 0 else m
+    if m in prices:
+        return m, prices[m]
+    keys = [k for k in prices if m.startswith(k.lower())]
+    k = max(keys, key=len, default=None)
+    return (k, prices[k]) if k else None
+
+
+def _rates(p: dict) -> tuple[float, float, float]:
+    """USD per token: input, output (default 5x input), cache read (default 10% of input)."""
+    i = float(p["input_per_mtok"]) / 1_000_000
+    o = float(p.get("output_per_mtok", p["input_per_mtok"] * 5)) / 1_000_000
+    c = float(p.get("cache_read_per_mtok", p["input_per_mtok"] * 0.1)) / 1_000_000
+    return i, o, c
+
+
+def prices_and_default(db) -> tuple[dict, str]:
+    prices = _setting(db, "model_prices", DEFAULT_PRICES) or DEFAULT_PRICES
+    model = _setting(db, "cost_model", None)
+    if model not in prices:
+        model = DEFAULT_MODEL if DEFAULT_MODEL in prices else next(iter(prices))
+    return prices, model
 
 
 def _setting(db, key: str, default: Any) -> Any:
@@ -58,9 +132,10 @@ def summary(db, case_id: str | None = None, connection: str | None = None, group
                                       "ORDER BY queries DESC", a)]
     by_connection = [dict(r) for r in q(f"SELECT q.case_id AS case_id, cn.name AS connection, cn.platform AS platform, "
                                         f"{agg} {base} GROUP BY q.case_id, cn.name ORDER BY queries DESC", a)]
-    buckets: dict[str, dict] = {}
-    for b, st, n in q(f"SELECT substr(q.created_at,1,13), q.status, COUNT(*) {base} GROUP BY 1, 2 ORDER BY 1", a):
-        buckets.setdefault(b, {"bucket": b})[st] = n
+    hourly = q(f"SELECT substr(q.created_at,1,13), q.status, COUNT(*) {base} GROUP BY 1, 2 ORDER BY 1", a).fetchall()
+    unit, over_time = _fill_buckets(hourly)
+    durs = sorted(r[0] for r in q(f"SELECT q.duration_ms {base} AND q.status='succeeded' AND q.duration_ms IS NOT NULL", a))
+    pct = lambda p: durs[max(math.ceil(p * len(durs)) - 1, 0)] if durs else None  # nearest rank
     reasons = ("CASE WHEN q.refusal_check IS NOT NULL THEN q.refusal_check || ': ' || COALESCE(q.error,'') "
                "ELSE COALESCE(q.error,'') END")
     top = lambda st: [{"reason": r[0], "count": r[1]} for r in
@@ -81,20 +156,85 @@ def summary(db, case_id: str | None = None, connection: str | None = None, group
         uw.append("u.ts<?")
         ua.append(until)
     ubase = f"FROM usage u LEFT JOIN agent_key k ON k.id=u.agent_key_id WHERE {' AND '.join(uw)}"
-    prices = _setting(db, "model_prices", DEFAULT_PRICES) or DEFAULT_PRICES
-    model = _setting(db, "cost_model", None)
-    if model not in prices:
-        model = next(iter(prices))
-    rate = float(prices[model]["input_per_mtok"]) / 1_000_000
-    ut = tuple(ua)
-    total = q(f"SELECT COALESCE(SUM(u.est_tokens),0) {ubase}", ut).fetchone()[0]
-    per_agent = [{"agent_key_id": r[0], "label": r[1], "case_id": r[2], "tokens": r[3], "cost_usd": r[3] * rate}
-                 for r in q(f"SELECT u.agent_key_id, k.label, u.case_id, SUM(u.est_tokens) {ubase} "
-                            "GROUP BY u.agent_key_id, u.case_id ORDER BY 4 DESC", ut)]
-    per_case = [{"case_id": r[0], "tokens": r[1], "cost_usd": r[1] * rate}
-                for r in q(f"SELECT u.case_id, SUM(u.est_tokens) {ubase} GROUP BY u.case_id ORDER BY 2 DESC", ut)]
-    by_tool = {r[0]: r[1] for r in q(f"SELECT u.tool, SUM(u.est_tokens) {ubase} GROUP BY u.tool ORDER BY 2 DESC", ut)}
+    prices, default = prices_and_default(db)
+    rows = q(f"SELECT u.agent_key_id, k.label, u.case_id, u.model, u.tool, COALESCE(u.est_tokens,0), "
+             f"COALESCE(u.out_tokens,0), u.ts {ubase} ORDER BY u.ts, u.id", tuple(ua)).fetchall()
+    tokens = _token_costs(rows, prices, default)
     return {"by_status": by_status, "by_platform": by_platform, "by_connection": by_connection,
-            "over_time": list(buckets.values()), "top_refusals": top("refused"), "top_errors": top("failed"),
-            "tokens": {"total": total, "cost_usd": total * rate, "model": model, "per_agent": per_agent,
-                       "per_case": per_case, "by_tool": by_tool}}
+            "over_time": over_time, "bucket": unit, "top_refusals": top("refused"), "top_errors": top("failed"),
+            "duration_ms": {"p50": pct(0.5), "p95": pct(0.95), "count": len(durs)}, "tokens": tokens}
+
+
+def _fill_buckets(hourly) -> tuple[str, list[dict]]:
+    """Status counts per hour, or per day past 3 days, with empty buckets kept so gaps show as gaps."""
+    if not hourly:
+        return "hour", []
+    first = datetime.fromisoformat(hourly[0][0] + ":00")
+    last = datetime.fromisoformat(hourly[-1][0] + ":00")
+    daily = (last - first) > timedelta(days=3)
+    step, width = (timedelta(days=1), 10) if daily else (timedelta(hours=1), 13)
+    out: dict[str, dict] = {}
+    t = first.replace(hour=0) if daily else first
+    while t <= last:
+        key = t.isoformat()[:width]
+        out[key] = {"bucket": key}
+        t += step
+    for b, st, n in hourly:
+        d = out[b[:width]]
+        d[st] = d.get(st, 0) + n
+    return ("day" if daily else "hour"), list(out.values())
+
+
+def _token_costs(rows, prices: dict, default: str) -> dict:
+    """Cost per usage row at the price of the model that made the call.
+
+    Three parts, all estimates: results the model read (input price), calls it wrote (output price), and
+    re-reading earlier results on each later turn of the same session (cache-read price, context capped).
+    shortcut: walks every usage row in Python; move to SQL window functions past ~1M rows.
+    """
+    def bucket(d: dict, key, **init) -> dict:
+        return d.setdefault(key, {**init, "tokens": 0, "out_tokens": 0, "reread_tokens": 0, "cost_usd": 0.0,
+                                  "in_cost_usd": 0.0, "out_cost_usd": 0.0, "context_cost_usd": 0.0})
+
+    agents, cases, models, by_tool, over_time = {}, {}, {}, {}, {}
+    carry, last = {}, {}
+    fallback = prices.get(default) or next(iter(prices.values()))
+    for kid, label, case_id, model, tool, tin, tout, ts in rows:
+        found = price_for(prices, model)
+        name, p = (model, found[1]) if found else ((model or f"{default} (default)"), fallback)
+        ri, ro, rc = _rates(p)
+        k = (kid, case_id)
+        t = datetime.fromisoformat(ts.replace("Z", "+00:00")) if ts else None
+        if k in last and t and last[k] and (t - last[k]).total_seconds() > SESSION_GAP_SECONDS:
+            carry[k] = 0
+        reread = carry.get(k, 0) if tout else 0  # a call row is a model turn that re-reads its context
+        carry[k], last[k] = min(carry.get(k, 0) + tin + tout, CONTEXT_CAP), t
+        direct, ctx = tin * ri + tout * ro, reread * rc
+        targets = [bucket(agents, k, agent_key_id=kid, label=label, case_id=case_id),
+                   bucket(cases, case_id, case_id=case_id),
+                   bucket(models, name, model=name, priced_as=found[0] if found else default)]
+        for b in targets:
+            b["tokens"] += tin
+            b["out_tokens"] += tout
+            b["reread_tokens"] += reread
+            b["cost_usd"] += direct
+            b["in_cost_usd"] += tin * ri
+            b["out_cost_usd"] += tout * ro
+            b["context_cost_usd"] += ctx
+        by_tool[tool] = by_tool.get(tool, 0) + tin
+        if ts:
+            ob = over_time.setdefault(ts[:13], {"bucket": ts[:13], "cost_usd": 0.0, "context_cost_usd": 0.0})
+            ob["cost_usd"] += direct
+            ob["context_cost_usd"] += ctx
+    order = lambda d: sorted(d.values(), key=lambda b: -(b["cost_usd"] + b["context_cost_usd"]))
+    tot = lambda f: sum(b[f] for b in cases.values())
+    run, cumulative = 0.0, []
+    for b in over_time.values():
+        run += b["cost_usd"] + b["context_cost_usd"]
+        cumulative.append({"bucket": b["bucket"], "total_usd": run})
+    return {"total": tot("tokens"), "out_total": tot("out_tokens"), "reread_total": tot("reread_tokens"),
+            "cost_usd": tot("cost_usd"), "context_cost_usd": tot("context_cost_usd"),
+            "cost_with_context_usd": tot("cost_usd") + tot("context_cost_usd"), "model": default,
+            "per_agent": order(agents), "per_case": order(cases), "by_model": order(models),
+            "by_tool": dict(sorted(by_tool.items(), key=lambda kv: -kv[1])), "cost_over_time": list(over_time.values()),
+            "cumulative": cumulative, "in_cost_usd": tot("in_cost_usd"), "out_cost_usd": tot("out_cost_usd")}

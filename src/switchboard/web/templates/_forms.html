@@ -1,0 +1,28 @@
+{# Setup form helpers: no JSON typing for connections and policies. #}
+{% macro config_inputs(platform, fields, values) %}
+{% for f in fields %}
+  {% set id = 'cfg_' ~ platform ~ '_' ~ f.name %}
+  {% set v = values.get(f.name, f.default) %}
+  <label for="{{ id }}">{{ f.label }}</label>
+  {% if f.type == 'select' %}
+    <select id="{{ id }}" name="{{ id }}">{% for val, lab in f.options %}
+      <option value="{{ val }}" {% if (v if v is not none else '')|string|lower == val|string|lower %}selected{% endif %}>{{ lab }}</option>{% endfor %}
+    </select>
+  {% elif f.type == 'bool' %}
+    <span><input type="hidden" name="{{ id }}__present" value="1">
+      <input type="checkbox" id="{{ id }}" name="{{ id }}" {% if v %}checked{% endif %}></span>
+  {% else %}
+    <input id="{{ id }}" name="{{ id }}" type="{{ 'number' if f.type == 'number' else 'text' }}" {% if f.type == 'number' %}step="any"{% endif %}
+      value="{{ '' if v is none else (v|int if f.type == 'number' and v == v|int else v) }}" placeholder="{{ f.placeholder or '' }}">
+  {% endif %}
+  {% if f.help %}<span></span><p class="meta hint">{{ f.help }}</p>{% endif %}
+{% endfor %}
+{% endmacro %}
+
+{% macro policy_inputs(fields) %}
+{% for f in fields %}
+  <label for="pol_{{ f.name }}">{{ f.label }}</label>
+  <input id="pol_{{ f.name }}" name="pol_{{ f.name }}" type="number" min="1" step="1" value="{{ f.value if f.value is not none else '' }}"
+    placeholder="inherit ({{ f.inherit }})">
+{% endfor %}
+{% endmacro %}

@@ -1,33 +1,11 @@
 {% extends "base.html" %}
+{% import "_approvals.html" as ap %}
 {% block title %}Approvals · {{ case.id }}{% endblock %}
 {% block body %}
-<p><a href="/cases/{{ case.id }}">← {{ case.id }}</a></p>
+<p><a href="/cases/{{ case.id }}">← {{ case.id }}</a> · <a href="/approvals">All cases</a></p>
 <h1>Waiting for approval</h1>
 <p class="meta">Approval mode: {{ case.approval_mode }}. Queries flagged as costly always wait here, whatever the mode.</p>
-{% for bid, qs in batches.items() %}
-<section class="card">
-  {% if bid %}<h2>Batch {{ bid }} <small>{{ purposes.get(bid, '') }}</small></h2>
-  <form method="post" action="/cases/{{ case.id }}/approvals" class="inline">
-    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="batch_id" value="{{ bid }}">
-    <button name="action" value="approve_batch">Approve whole batch ({{ qs|length }})</button>
-    <input name="note" placeholder="note (optional)" style="width:16rem">
-    <button name="action" value="reject_batch" class="danger">Reject whole batch</button>
-  </form>{% else %}<h2>Single queries</h2>{% endif %}
-  <form method="post" action="/cases/{{ case.id }}/approvals">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <table><thead><tr><th><span class="sr">Select</span></th><th>Query</th><th>Connection</th><th>Purpose</th><th>Time range</th><th>Query text</th></tr></thead>
-    <tbody>{% for q in qs %}
-      <tr><td><input type="checkbox" name="ids" value="{{ q.id }}" id="sel-{{ q.id }}" aria-label="Select {{ q.id }}"></td>
-        <td><a href="/cases/{{ case.id }}/queries/{{ q.id }}">{{ q.id }}</a>{% if q.error %}<br><small>{{ q.error }}</small>{% endif %}</td>
-        <td>{{ q.connection }}</td><td>{{ q.purpose }}</td>
-        <td>{{ q.time_from or '—' }}<br>{{ q.time_to or '' }}</td><td class="qtext">{{ q.query_text }}</td></tr>
-    {% endfor %}</tbody></table>
-    <button name="action" value="approve">Approve selected</button>
-    <input name="note" placeholder="rejection note (optional)" style="width:16rem">
-    <button name="action" value="reject" class="danger">Reject selected</button>
-  </form>
-</section>
-{% else %}
-<p>Nothing is waiting.</p>
-{% endfor %}
+<div id="live">
+{% if batches %}{{ ap.case_block(case, batches, purposes, csrf, '/cases/' ~ case.id ~ '/approvals') }}{% else %}<p>Nothing is waiting.</p>{% endif %}
+</div>
 {% endblock %}

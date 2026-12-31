@@ -29,6 +29,17 @@ def _uj(v: str | None, default: Any = None) -> Any:
     return default if v is None else json.loads(v)
 
 
+
+MODEL_RE = re.compile(r"^[A-Za-z0-9._:/@\[\]-]{1,100}$")
+
+
+def check_model(model: str | None) -> str | None:
+    """A model id as the agent reports it (e.g. claude-opus-5-5); used only to price cost estimates."""
+    model = (model or "").strip() or None
+    if model is not None and not MODEL_RE.match(model):
+        raise SwitchboardError("model must be a model id such as claude-opus-5-5.")
+    return model
+
 class Repo:
     def __init__(self, db, secrets, auditor, evidence):
         self.db = db
@@ -237,14 +248,28 @@ class Repo:
         self.audit(cur["case_id"], "credential.deleted", actor, {"connection": cur["name"]}, server=True)
 
     # ------------------------------------------------------------------ agent keys
-    def create_agent_key(self, case_id: str, label: str, actor: str, expires_at: str | None = None) -> str:
+    def create_agent_key(self, case_id: str, label: str, actor: str, expires_at: str | None = None,
+                         model: str | None = None) -> str:
         self.get_case(case_id)
+        model = check_model(model)
         key = "sbk_" + pysecrets.token_urlsafe(32)
         with self.db.tx() as c:
-            c.execute("INSERT INTO agent_key(key_hash, label, case_id, created_at, expires_at) VALUES(?,?,?,?,?)",
-                      (sha256_hex(key.encode()), label, case_id, utcnow(), expires_at))
-        self.audit(case_id, "agent_key.created", actor, {"label": label, "expires_at": expires_at}, server=True)
+            c.execute("INSERT INTO agent_key(key_hash, label, case_id, created_at, expires_at, model) "
+                      "VALUES(?,?,?,?,?,?)", (sha256_hex(key.encode()), label, case_id, utcnow(), expires_at, model))
+        self.audit(case_id, "agent_key.created", actor, {"label": label, "expires_at": expires_at, "model": model},
+                   server=True)
         return key
+
+    def set_agent_model(self, key_id: int, model: str, actor: str) -> None:
+        model = check_model(model)
+        r = self.db.conn.execute("SELECT case_id, model FROM agent_key WHERE id=?", (key_id,)).fetchone()
+        if r is None:
+            raise NotFound("No such agent key.")
+        if r["model"] == model:
+            return
+        with self.db.tx() as c:
+            c.execute("UPDATE agent_key SET model=? WHERE id=?", (model, key_id))
+        self.audit(r["case_id"], "agent_key.model_reported", actor, {"key_id": key_id, "model": model})
 
     def resolve_agent_key(self, plaintext: str) -> dict | None:
         if not plaintext or not plaintext.startswith("sbk_"):
@@ -255,7 +280,7 @@ class Repo:
             return None
         with self.db.tx() as c:
             c.execute("UPDATE agent_key SET last_used_at=? WHERE id=?", (utcnow(), r["id"]))
-        return {"id": r["id"], "label": r["label"], "case_id": r["case_id"]}
+        return {"id": r["id"], "label": r["label"], "case_id": r["case_id"], "model": r["model"]}
 
     def revoke_agent_key(self, key_id: int, actor: str) -> None:
         r = self.db.conn.execute("SELECT case_id, label FROM agent_key WHERE id=?", (key_id,)).fetchone()
@@ -266,7 +291,8 @@ class Repo:
         self.audit(r["case_id"], "agent_key.revoked", actor, {"label": r["label"]}, server=True)
 
     def list_agent_keys(self, case_id: str) -> list[dict]:
-        return [{k: r[k] for k in ("id", "label", "case_id", "created_at", "expires_at", "revoked_at", "last_used_at")}
+        return [{k: r[k] for k in ("id", "label", "case_id", "created_at", "expires_at", "revoked_at", "last_used_at",
+                                   "model")}
                 for r in self.db.conn.execute("SELECT * FROM agent_key WHERE case_id=? ORDER BY id", (case_id,))]
 
     # ------------------------------------------------------------------ groups
