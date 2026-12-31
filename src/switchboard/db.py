@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, case_id TEXT, agent_key
 
 
 MIGRATIONS = [("usage", "model", "TEXT"), ("usage", "out_tokens", "INTEGER DEFAULT 0"), ("agent_key", "model", "TEXT"),
-              ("query", "rerun_of", "TEXT")]
+              ("query", "rerun_of", "TEXT"), ("query", "requested_time_json", "TEXT")]
 
 
 def connect(path: Path) -> sqlite3.Connection:

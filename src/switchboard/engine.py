@@ -141,9 +141,10 @@ class Engine:
         with self.db.tx() as c:
             qid = next_id(c, case_id, "Q", 6)
             c.execute("INSERT INTO query(id, case_id, agent_key_id, tool, query_text, options_json, purpose, "
-                      "group_id, batch_id, status, created_at, rerun_of) VALUES(?,?,?,?,?,?,?,?,?, 'checking', ?, ?)",
+                      "group_id, batch_id, status, created_at, rerun_of, requested_time_json) "
+                      "VALUES(?,?,?,?,?,?,?,?,?, 'checking', ?, ?, ?)",
                       (qid, case_id, agent.get("id"), tool, query, _j(options), purpose, None, batch_id, utcnow(),
-                       rerun_of))
+                       rerun_of, _j([time_from, time_to])))
         base = {"query_id": qid, "tool": tool, "connection": connection, "query": query, "options": options,
                 "purpose": purpose, "group_id": group_id, "batch_id": batch_id}
         conn = None
@@ -294,7 +295,9 @@ class Engine:
             raise SwitchboardError(f"{qid} cannot be rerun: {why}.")
         key = self.db.conn.execute("SELECT label FROM agent_key WHERE id=?", (r["agent_key_id"],)).fetchone()
         who = {"case_id": case_id, "id": r["agent_key_id"], "label": key[0] if key else "agent", "admin": actor}
-        out = self.submit(who, conn["name"], r["query_text"], r["purpose"], r["time_from"], r["time_to"],
+        # the resolved window if it got that far, else what the agent asked for (it failed before resolving)
+        tf, tt = (r["time_from"], r["time_to"]) if r["time_from"] else json.loads(r["requested_time_json"] or "[null, null]")
+        out = self.submit(who, conn["name"], r["query_text"], r["purpose"], tf, tt,
                           json.loads(r["options_json"] or "{}"), r["group_id"], r["tool"], _dispatch=False,
                           rerun_of=qid)
         self._audit(case_id, "query.rerun", actor, {"query_id": qid, "new_query_id": out["query_id"],
