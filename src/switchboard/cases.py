@@ -408,3 +408,14 @@ class Repo:
             d["citations"] = _uj(d.pop("citations_json"), [])
             out.append(d)
         return out
+
+    # ------------------------------------------------------------------ global settings
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        r = self.db.conn.execute("SELECT value_json FROM setting WHERE key=?", (key,)).fetchone()
+        return default if r is None else json.loads(r[0])
+
+    def set_setting(self, key: str, value: Any, actor: str) -> None:
+        with self.db.tx() as c:
+            c.execute("INSERT INTO setting(key, value_json) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET "
+                      "value_json=excluded.value_json", (key, json.dumps(value)))
+        self.audit(None, "setting.updated", actor, {"key": key, "value": value})

@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS note(id TEXT NOT NULL, case_id TEXT NOT NULL, group_i
     created_at TEXT, PRIMARY KEY(case_id, id));
 CREATE TABLE IF NOT EXISTS seq(case_id TEXT NOT NULL, prefix TEXT NOT NULL, n INTEGER NOT NULL,
     PRIMARY KEY(case_id, prefix));
+CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, case_id TEXT, agent_key_id INTEGER, tool TEXT,
+    query_id TEXT, est_tokens INTEGER, ts TEXT);
 {SECRET_TABLE};
 """
 
