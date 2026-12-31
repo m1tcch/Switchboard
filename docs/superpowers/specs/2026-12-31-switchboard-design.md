@@ -266,6 +266,11 @@ Queries are not gated on an approved hypothesis. The query approval modes are th
 Every result is wrapped as untrusted data and carries `query_id`, `evidence_sha256`, row counts, truncation
 info and `est_tokens`.
 
+**Web API fallback (added during build, at the user's request).** Where an organisation's policy blocks MCP,
+the same tools are offered as plain HTTPS/JSON on the agent port: `GET /api/v1` lists the tools and their
+arguments, `POST /api/v1/<tool>` takes the arguments as a JSON object. Same agent key, same checks, approvals,
+limits and audit (records carry `via: rest`). An agent with a shell or a web-fetch tool can use it with `curl`.
+
 ## 10. Logging, history and integrity
 
 - Logged events: every MCP request (tool, args, agent key label, case), every refusal (with which check),
