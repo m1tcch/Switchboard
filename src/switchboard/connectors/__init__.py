@@ -25,8 +25,4 @@ def _load() -> None:
     _loaded = True
     import importlib
     for mod in ("elastic", "sentinel"):
-        try:
-            importlib.import_module(f"{__name__}.{mod}")
-        except ModuleNotFoundError as e:  # shortcut: tolerate connectors not built yet; remove after Task 9
-            if e.name != f"{__name__}.{mod}":
-                raise
+        importlib.import_module(f"{__name__}.{mod}")
