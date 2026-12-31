@@ -167,3 +167,30 @@ def test_settings_cost_model(client, state):
 def test_foreign_host_header_refused_on_admin(state):
     c = TestClient(build(state), base_url="http://evil.example.com", follow_redirects=False)
     assert c.get("/login").status_code == 400
+
+
+def test_platform_choices_include_real_connectors(client):
+    login(client)
+    client.post("/cases", data={"case_id": "C9", "title": "t", "approval_mode": "auto",
+                                "csrf": csrf_of(client.get("/cases").text)})
+    html = client.get("/cases/C9").text
+    assert "<option>elastic</option>" in html and "<option>sentinel</option>" in html
+
+
+def test_every_nav_and_case_link_resolves(client):
+    csrf = login(client)
+    client.post("/cases", data={"case_id": "C8", "title": "t", "approval_mode": "auto", "csrf": csrf})
+    for page in ("/cases", "/cases/C8"):
+        for href in set(re.findall(r'href="(/[^"#?]*)', client.get(page).text)):
+            if href.startswith("/static"):
+                continue
+            assert client.get(href).status_code in (200, 303), href
+
+
+def test_failed_credential_check_shown_plainly(client, state):
+    test_create_case_connection_and_credential(client, state)
+    conn = state.repo.get_connection("C1", "c1")
+    state.repo.set_probe(conn["id"], {"write_capable": None, "identity": None,
+                                      "error": "Network error contacting c1: ConnectError"})
+    html = client.get("/cases/C1/connections/c1").text
+    assert 'role="alert"' in html and "credential check failed: Network error contacting c1" in html

@@ -58,3 +58,8 @@ def test_svg_has_title_and_labels():
     st = charts.stacked_time([{"bucket": "2026-12-31T10", "succeeded": 3, "failed": 1}], ["succeeded", "failed"])
     assert "<title>2026-12-31T10 succeeded: 3</title>" in st and "failed" in st
     assert charts.bar([], "Empty").count("No data") == 1
+
+
+def test_long_bar_labels_shortened_with_full_title():
+    svg = charts.bar([("smoke-agent (SMOKE-1-LONG-CASE)", 5)], "t")
+    assert "smoke-agent (SMOKE…" in svg and "<title>smoke-agent (SMOKE-1-LONG-CASE): 5</title>" in svg

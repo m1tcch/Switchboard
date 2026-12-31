@@ -41,7 +41,7 @@ class Web:
     # ------------------------------------------------------------------ plumbing
     def render(self, request: Request, name: str, ctx: dict | None = None, status: int = 200) -> Response:
         sess = getattr(request.state, "session", None)
-        base = {"csrf": sess["csrf"] if sess else None, "platforms": sorted(connectors.REGISTRY) or [],
+        base = {"csrf": sess["csrf"] if sess else None, "platforms": connectors.platforms(),
                 "approval_modes": APPROVAL_MODES}
         return self.templates.TemplateResponse(request, name, {**base, **(ctx or {})}, status_code=status)
 

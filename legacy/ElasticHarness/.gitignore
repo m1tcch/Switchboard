@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+# Case data: audit logs and evidence. Handle under your evidence-handling procedure, not in git.
+harness_data/

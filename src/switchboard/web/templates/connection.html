@@ -50,6 +50,8 @@
 
 {% if probe_json %}
 <h2>Credential check</h2>
+{% if conn.probe.error %}<p class="error" role="alert">The credential check failed: {{ conn.probe.error }}.
+  Queries will fail the same way until this is fixed. The credential is saved; use "Check credential again".</p>{% endif %}
 <p>Could this credential change data on the platform?
   <strong>{{ {True: 'Yes. Switchboard still blocks every write, but ask for a read-only account.', False: 'No.', None: 'Unknown.'}[conn.probe.write_capable] }}</strong>
   {% if conn.probe.identity %}Signed in as <strong>{{ conn.probe.identity }}</strong>.{% endif %}</p>

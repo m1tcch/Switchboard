@@ -23,11 +23,15 @@ def _fmt(v: float) -> str:
     return f"{v:,.0f}" if float(v).is_integer() else f"{v:,.2f}"
 
 
+def _short(label: str, n: int = 18) -> str:
+    return label if len(label) <= n else label[:n] + "…"
+
+
 def bar(series: list[tuple[str, float]], title: str) -> str:
     """Horizontal bars, one series: label left, value at the bar end."""
     if not series:
         return _empty(title)
-    label_w, bar_w, row_h, val_w = 130, 200, 26, 60
+    label_w, bar_w, row_h, val_w = 150, 180, 26, 60  # label_w fits 18 chars at 12px
     top = max((v for _, v in series), default=0) or 1
     h = row_h * len(series) + 8
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" role="img" viewBox="0 0 {label_w + bar_w + val_w} {h}" '
@@ -37,7 +41,7 @@ def bar(series: list[tuple[str, float]], title: str) -> str:
         w = max(2.0, bar_w * v / top) if v else 0
         out.append(f'<g><title>{escape(str(label))}: {_fmt(v)}</title>'
                    f'<text x="{label_w - 8}" y="{y + 16}" text-anchor="end" {FONT} fill="{INK}">'
-                   f'{escape(str(label)[:20])}</text>'
+                   f'{escape(_short(str(label)))}</text>'
                    f'<rect x="{label_w}" y="{y + 5}" width="{w:.1f}" height="14" rx="4" fill="{SERIES}"/>'
                    f'<text x="{label_w + w + 6:.1f}" y="{y + 16}" {FONT} fill="{INK2}">{_fmt(v)}</text></g>')
     out.append(f'<line x1="{label_w}" x2="{label_w}" y1="0" y2="{h}" stroke="{AXIS}"/></svg>')

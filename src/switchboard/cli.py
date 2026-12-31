@@ -106,7 +106,7 @@ async def _serve(settings: Settings, state) -> None:
                                              proxy_headers=False, server_header=False, **tls))
                for app, port in ((agent_app, settings.mcp_port), (build_admin(state), settings.admin_port))]
     scheme = "https" if settings.tls else "http"
-    log.warning("Agent MCP endpoint %s://%s:%s/mcp · admin UI %s://%s:%s", scheme, settings.bind, settings.mcp_port,
+    log.warning("Agent endpoint %s://%s:%s (MCP /mcp, web API /api/v1), admin UI %s://%s:%s", scheme, settings.bind, settings.mcp_port,
                 scheme, settings.bind, settings.admin_port)
     tasks = [asyncio.create_task(s.serve()) for s in servers]
     await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)  # one stopped (e.g. Ctrl+C): stop the other
