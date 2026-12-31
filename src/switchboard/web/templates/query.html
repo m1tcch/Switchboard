@@ -6,6 +6,17 @@
 <p>Status: <span class="status s-{{ q.status }}">{{ q.status }}</span>
   {% if q.refusal_check %}· refused by check <strong>{{ q.refusal_check }}</strong>{% endif %}
   {% if q.error %}<br><span class="error">{{ q.error }}</span>{% endif %}</p>
+{% if view.rerun_of %}<p class="meta">Rerun of <a href="/cases/{{ case.id }}/queries/{{ view.rerun_of }}">{{ view.rerun_of }}</a>.</p>{% endif %}
+{% if view.rerun_as %}<p class="meta">Rerun as {% for r in view.rerun_as %}<a href="/cases/{{ case.id }}/queries/{{ r }}">{{ r }}</a>{{ ', ' if not loop.last }}{% endfor %}.</p>{% endif %}
+{% if q.status in ('failed', 'refused') %}
+<div class="callout">
+  {% if q.can_rerun %}
+  <form method="post" action="/cases/{{ case.id }}/queries/{{ q.id }}/rerun" class="inline">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><button>Rerun this query</button></form>
+  <span class="meta">{{ q.rerun_why }}. Same query, options and time window; counts as approved by you.</span>
+  {% else %}<p class="meta">Not rerunnable as it is: {{ q.rerun_why }}.</p>{% endif %}
+</div>
+{% endif %}
 <table>
   <tr><th>Purpose</th><td>{{ q.purpose }}</td></tr>
   <tr><th>Query</th><td><pre>{{ q.query_text }}</pre></td></tr>

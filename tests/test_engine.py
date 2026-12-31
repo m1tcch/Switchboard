@@ -249,3 +249,64 @@ def test_closed_case_pending_query_cannot_be_approved(parts, monkeypatch):
     with pytest.raises(SwitchboardError):
         eng.approve("CASE1", [out["query_id"]], "admin")
     assert calls == []
+
+
+def _flaky(fail_with):
+    state = {"n": 0}
+
+    def handler(request):
+        state["n"] += 1
+        if state["n"] == 1:
+            return fail_with()
+        return httpx.Response(200, json={"rows": [{"ok": 1}]})
+    return handler
+
+
+def test_rerun_after_transient_error(parts, monkeypatch):
+    def down():
+        raise httpx.ConnectError("platform unreachable")
+    eng, agent, calls = make(parts, monkeypatch, handler=_flaky(down))
+    from switchboard.engine import rerun_advice
+    first = eng.submit(agent, "c1", "users", "who", "-2h")
+    assert first["status"] == "failed", first
+    conn = parts.repo.get_connection("CASE1", "c1")
+    can, why = rerun_advice(eng._row("CASE1", first["query_id"]), conn)
+    assert can, why
+    new = eng.rerun("CASE1", first["query_id"], "admin")
+    eng.wait("CASE1", new, 5)
+    v = eng.query_view("CASE1", new)
+    assert v["status"] == "succeeded" and v["rerun_of"] == first["query_id"]
+    assert v["time_range"] == first["time_range"]  # same window as the original, not a fresh "-2h"
+    r = eng._row("CASE1", new)
+    assert r["approved_by"] == "admin" and r["approval_state"] == "approved"
+    assert eng.query_view("CASE1", first["query_id"])["rerun_as"] == [new]
+    assert "query.rerun" in actions(parts)
+
+
+def test_no_rerun_when_the_query_itself_is_wrong(parts, monkeypatch):
+    from switchboard.engine import rerun_advice
+    from switchboard.util import SwitchboardError
+    eng, agent, _ = make(parts, monkeypatch, handler=lambda r: (_ for _ in ()).throw(
+        __import__("switchboard.util", fromlist=["SwitchboardError"]).SwitchboardError("Stub returned HTTP 400: bad syntax")))
+    out = eng.submit(agent, "c1", "users", "who")
+    assert out["status"] == "failed"
+    can, why = rerun_advice(eng._row("CASE1", out["query_id"]), parts.repo.get_connection("CASE1", "c1"))
+    assert not can and "agent" in why
+    with pytest.raises(SwitchboardError):
+        eng.rerun("CASE1", out["query_id"], "admin")
+    refused = eng.submit(agent, "c1", "DROP x", "who")
+    assert not rerun_advice(eng._row("CASE1", refused["query_id"]), parts.repo.get_connection("CASE1", "c1"))[0]
+
+
+def test_rerun_after_sign_in_only_once_connection_is_ok(parts, monkeypatch):
+    from switchboard.engine import rerun_advice
+    eng, agent, _ = make(parts, monkeypatch, handler=_flaky(lambda: httpx.Response(401, json={})))
+    out = eng.submit(agent, "c1", "users", "who")
+    assert out["status"] == "failed"
+    conn = parts.repo.get_connection("CASE1", "c1")
+    assert conn["status"] == "needs_reauth"
+    can, why = rerun_advice(eng._row("CASE1", out["query_id"]), conn)
+    assert not can and "sign in" in why
+    parts.repo.put_credential(conn["id"], "api_key", {"api_key": "T2"}, "admin")
+    can, _ = rerun_advice(eng._row("CASE1", out["query_id"]), parts.repo.get_connection("CASE1", "c1"))
+    assert can

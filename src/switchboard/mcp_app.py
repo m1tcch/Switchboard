@@ -35,7 +35,8 @@ INSTRUCTIONS = """Switchboard brokers read-only queries to the SIEM/EDR platform
 - Organise work with groups (kind: hypothesis / phase / system / topic, nestable) and pass group_id.
 - Every claim must cite evidence: `record_finding` with citations {query_id, row, fields: {column: exact value}}.
 - No results means "not present in the data queried", not "did not happen".
-- Do not try to work around a refusal; report it to the analyst."""
+- Do not try to work around a refusal; report it to the analyst.
+- A failed query showing `rerun_as` was rerun by the analyst: collect the new query id with `get_query`."""
 
 
 DESCRIPTIONS = {

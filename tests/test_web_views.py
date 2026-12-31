@@ -134,3 +134,40 @@ def test_audit_page_and_activity_api(client, state):
 def test_activity_api_requires_login(state):
     c = TestClient(build(state), base_url="http://127.0.0.1:8766", follow_redirects=False)
     assert c.get("/api/activity?case=C1").status_code in (303, 401)
+
+
+def test_rerun_failed_query_from_ui(client, state):
+    with state.db.tx() as c:
+        c.execute("INSERT INTO query(id, case_id, connection_id, agent_key_id, tool, query_text, options_json, purpose, "
+                  "status, error, created_at) VALUES('Q-000099','C1',?,?,'query','users','{}','who','failed',"
+                  "'interrupted by restart','2026-12-30T10:00:00Z')",
+                  (state.repo.get_connection("C1", "c1")["id"], state.agent["id"]))
+    page = client.get("/cases/C1/queries").text
+    assert 'name="ids" value="Q-000099"' in page
+    assert "Rerun this query" in client.get("/cases/C1/queries/Q-000099").text
+    r = client.post("/cases/C1/queries/Q-000099/rerun", data={"csrf": client.csrf})
+    assert r.status_code == 303 and "/cases/C1/queries/Q-" in r.headers["location"]
+    new = r.headers["location"].rsplit("/", 1)[1]
+    state.engine.wait("C1", new, 5)
+    assert state.engine.query_view("C1", new)["status"] == "succeeded"
+    assert "Rerun of" in client.get(f"/cases/C1/queries/{new}").text
+
+
+def test_approvals_inbox_across_cases(client, state):
+    state.repo.create_case("C2", "second", "manual", "admin")
+    c2 = state.repo.create_connection("C2", "c1", "stub", {"url": "https://api.test"}, "api_key", "admin")
+    state.repo.put_credential(c2["id"], "api_key", {"api_key": "T"}, "admin")
+    a2 = state.repo.resolve_agent_key(state.repo.create_agent_key("C2", "claude", "admin"))
+    q1 = state.engine.submit(state.agent, "c1", "users", "who in C1")["query_id"]
+    q2 = state.engine.submit(a2, "c1", "hosts", "which hosts in C2")["query_id"]
+    page = client.get("/approvals").text
+    assert "who in C1" in page and "which hosts in C2" in page
+    assert re.search(r'href="/approvals"[^>]*>Approvals <span class="badge">2</span>', client.get("/cases").text)
+    r = client.post("/cases/C2/approvals", data={"csrf": client.csrf, "action": "approve_all", "next": "/approvals"})
+    assert r.status_code == 303 and r.headers["location"] == "/approvals"
+    state.engine.wait("C2", q2, 5)
+    assert state.engine.query_view("C2", q2)["status"] == "succeeded"
+    assert state.engine.query_view("C1", q1)["status"] == "pending_approval"
+    r = client.post("/cases/C1/approvals", data={"csrf": client.csrf, "action": "approve", "ids": q1,
+                                                 "next": "https://evil.example.com/"})
+    assert r.headers["location"] == "/cases/C1/approvals"  # only local redirects
