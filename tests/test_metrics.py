@@ -71,3 +71,53 @@ def test_time_axis_labels_do_not_overlap():
     svg = charts.stacked_time(buckets, ["succeeded"])
     xs = [float(x) for x in re.findall(r'<text x="([\d.]+)" y="[\d.]+" [^>]*>[\d-]+ \d\dh</text>', svg)]
     assert len(xs) >= 2 and all(b - a >= 62 for a, b in zip(xs, xs[1:]))
+
+
+def test_estimate_tokens_counts_words_numbers_and_json_punctuation():
+    assert metrics.estimate_tokens("hello world") == 2
+    assert metrics.estimate_tokens("EventCode 4624") == 4  # Event+Code, space-4+624... camelCase splits
+    js = metrics.estimate_tokens({"user": "alice", "count": 3})
+    assert 9 <= js <= 13  # chars/4 would say 8: JSON punctuation costs tokens
+    sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+    assert metrics.estimate_tokens(sha) > len(sha) / 4  # hex/base64 tokenise badly
+
+
+def test_price_lookup_by_reported_model():
+    prices = metrics.DEFAULT_PRICES
+    assert metrics.price_for(prices, "claude-opus-5-5")[0] == "claude-opus-5-5"
+    assert metrics.price_for(prices, "us.anthropic.claude-sonnet-5-6")[0] == "claude-sonnet-5-6"
+    assert metrics.price_for(prices, "claude-opus-5-6[1m]")[0] == "claude-opus-5-6"
+    assert metrics.price_for(prices, "claude-opus-7")[0] == "claude-opus"  # unknown version: family price
+    assert metrics.price_for(prices, "gpt-something") is None
+
+
+def test_cost_uses_each_calls_model_and_both_directions(parts, monkeypatch):
+    register_stub(monkeypatch)
+    parts.repo.create_case("C1", "t", "auto", "admin")
+    kid = parts.repo.resolve_agent_key(parts.repo.create_agent_key("C1", "claude", "admin"))["id"]
+    metrics.record_usage(parts.db, "C1", kid, "query", 1_000_000, model="claude-opus-5-5")
+    metrics.record_usage(parts.db, "C1", kid, "query", 0, model="claude-opus-5-5", out_tokens=100_000)
+    metrics.record_usage(parts.db, "C1", kid, "query", 1_000_000, model="claude-haiku-5-5")
+    metrics.record_usage(parts.db, "C1", kid, "query", 1_000_000)  # no model reported: default price
+    t = metrics.summary(parts.db, case_id="C1")["tokens"]
+    by = {m["model"]: m for m in t["by_model"]}
+    assert by["claude-opus-5-5"]["cost_usd"] == pytest.approx(4.0 + 2.0)  # $4/M in, $20/M out
+    assert by["claude-haiku-5-5"]["cost_usd"] == pytest.approx(0.10)
+    assert t["model"] == "claude-opus-5-6" and by["claude-opus-5-6 (default)"]["cost_usd"] == pytest.approx(4.0)
+    assert t["cost_usd"] == pytest.approx(10.10) and t["out_total"] == 100_000
+
+
+def test_context_reread_estimate_resets_between_sessions(parts, monkeypatch):
+    register_stub(monkeypatch)
+    parts.repo.create_case("C1", "t", "auto", "admin")
+    kid = parts.repo.resolve_agent_key(parts.repo.create_agent_key("C1", "claude", "admin"))["id"]
+    m = "claude-opus-5-5"
+    for ts, tin, tout in [("2026-12-30T10:00:00Z", 0, 100), ("2026-12-30T10:00:01Z", 100_000, 0),
+                          ("2026-12-30T10:05:00Z", 0, 100),  # this turn re-reads ~100,200 tokens of context
+                          ("2026-12-30T13:00:00Z", 0, 100)]:  # three hours later: new session, nothing to re-read
+        metrics.record_usage(parts.db, "C1", kid, "query", tin, model=m, out_tokens=tout)
+        with parts.db.tx() as c:
+            c.execute("UPDATE usage SET ts=? WHERE id=(SELECT MAX(id) FROM usage)", (ts,))
+    t = metrics.summary(parts.db, case_id="C1")["tokens"]
+    assert t["reread_total"] == 100_100
+    assert t["context_cost_usd"] == pytest.approx(100_100 * 0.4 / 1_000_000)  # cache reads at 10% of input

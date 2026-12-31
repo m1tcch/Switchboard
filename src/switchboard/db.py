@@ -48,11 +48,18 @@ CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, case_id TEXT, agent_key
 """
 
 
+MIGRATIONS = [("usage", "model", "TEXT"), ("usage", "out_tokens", "INTEGER DEFAULT 0"), ("agent_key", "model", "TEXT"),
+              ("query", "rerun_of", "TEXT")]
+
+
 def connect(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    for table, col, kind in MIGRATIONS:  # columns added after v0.1; CREATE IF NOT EXISTS never adds them
+        if col not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
     return conn
 
 

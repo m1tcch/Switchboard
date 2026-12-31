@@ -380,5 +380,6 @@ class Engine:
             with self.db.tx() as c:
                 c.execute("UPDATE query SET est_tokens = COALESCE(est_tokens,0) + ? WHERE case_id=? AND id=?",
                           (payload["est_tokens"], agent["case_id"], qid))
-        metrics.record_usage(self.db, agent["case_id"], agent.get("id"), tool, payload["est_tokens"], qid)
+        metrics.record_usage(self.db, agent["case_id"], agent.get("id"), tool, payload["est_tokens"], qid,
+                             model=agent.get("model"))
         return payload

@@ -303,19 +303,26 @@ class Web:
     # ------------------------------------------------------------------ agent keys
     async def keys(self, request: Request) -> Response:
         cid = request.path_params["cid"]
-        return self.render(request, "keys.html", {"case": self.repo.get_case(cid), "keys": self.repo.list_agent_keys(cid)})
+        return self.render(request, "keys.html", {"case": self.repo.get_case(cid), "keys": self.repo.list_agent_keys(cid),
+                                                  "models": self._models()})
+
+    def _models(self) -> list[str]:
+        from .. import metrics
+        return list(metrics.prices_and_default(self.s.db)[0])
 
     async def create_key(self, request: Request, form) -> Response:
         cid = request.path_params["cid"]
         label = (form.get("label") or "").strip() or "agent"
-        key = self.repo.create_agent_key(cid, label, ACTOR)
+        model = (form.get("model") or "").strip() or None
+        key = self.repo.create_agent_key(cid, label, ACTOR, model=model)
         host = self.s.settings.bind if self.s.settings.bind not in ("0.0.0.0", "::") else "127.0.0.1"
         scheme = "https" if self.s.settings.tls else "http"
         snippet = json.dumps({"mcpServers": {"switchboard": {
             "type": "http", "url": f"{scheme}://{host}:{self.s.settings.mcp_port}/mcp",
-            "headers": {"Authorization": "Bearer ${SWITCHBOARD_AGENT_KEY}"}}}}, indent=2)
+            "headers": {"Authorization": "Bearer ${SWITCHBOARD_AGENT_KEY}",
+                        **({"X-Switchboard-Model": model} if model else {})}}}}, indent=2)
         return self.render(request, "keys.html", {"case": self.repo.get_case(cid), "keys": self.repo.list_agent_keys(cid),
-                                                  "new_key": key, "snippet": snippet})
+                                                  "new_key": key, "snippet": snippet, "models": self._models()})
 
     async def revoke_key(self, request: Request, form) -> Response:
         cid = request.path_params["cid"]
@@ -327,23 +334,53 @@ class Web:
 
     # ------------------------------------------------------------------ global settings
     async def settings(self, request: Request) -> Response:
-        from ..metrics import DEFAULT_PRICES
+        from .. import metrics
+        prices, default = metrics.prices_and_default(self.s.db)
+        current = self.repo.get_setting("policy", {})
         return self.render(request, "settings.html", {
-            "policy_json": json.dumps(self.repo.get_setting("policy", {}), indent=2),
-            "effective": self.s.engine.policy_for({"policy": {}}, None).as_dict(),
-            "prices_json": json.dumps(self.repo.get_setting("model_prices", DEFAULT_PRICES), indent=2),
-            "cost_model": self.repo.get_setting("cost_model") or ""})
+            "policy_fields": self.policy_fields(current, __import__("switchboard.policy", fromlist=["Policy"]).Policy().as_dict()),
+            "prices": prices, "cost_model": default})
+
+    @staticmethod
+    def prices_from(form) -> dict:
+        """Price table rows price_model_N / price_in_N / price_out_N (blank model = row removed), or legacy JSON."""
+        from ..metrics import DEFAULT_PRICES
+        if form.get("restore_prices") == "on":
+            return dict(DEFAULT_PRICES)
+        if not any(k.startswith("price_model_") for k in form.keys()):
+            prices = Web.jfield(form, "model_prices", "Model prices", {})
+            if not isinstance(prices, dict) or not all(
+                    isinstance(v, dict) and isinstance(v.get("input_per_mtok"), (int, float)) for v in prices.values()):
+                raise SwitchboardError('Model prices must look like {"model": {"input_per_mtok": 3.0}}.')
+            return prices
+        out: dict[str, dict] = {}
+        rows = sorted({k.rsplit("_", 1)[1] for k in form.keys() if k.startswith("price_model_")}, key=int)
+        for i in rows:
+            model = (form.get(f"price_model_{i}") or "").strip()
+            if not model:
+                continue
+            entry = {}
+            for key, field in (("in", "input_per_mtok"), ("out", "output_per_mtok")):
+                raw = (form.get(f"price_{key}_{i}") or "").strip()
+                if raw:
+                    try:
+                        entry[field] = float(raw)
+                    except ValueError:
+                        raise SwitchboardError(f"Price for {model} must be a number.") from None
+            if "input_per_mtok" not in entry:
+                raise SwitchboardError(f"{model} needs an input price.")
+            out[model] = entry
+        if not out:
+            raise SwitchboardError("Keep at least one model in the price table.")
+        return out
 
     async def save_settings(self, request: Request, form) -> Response:
         from ..policy import Policy
-        policy = self.jfield(form, "policy", "Policy", {})
+        policy = self.policy_from(form) or {}
         Policy.merge(policy)
-        prices = self.jfield(form, "model_prices", "Model prices", {})
-        if not isinstance(prices, dict) or not all(isinstance(v, dict) and isinstance(v.get("input_per_mtok"), (int, float))
-                                                   for v in prices.values()):
-            raise SwitchboardError('Model prices must look like {"model": {"input_per_mtok": 3.0}}.')
-        model = (form.get("cost_model") or "").strip() or next(iter(prices), None)
-        if prices and model not in prices:
+        prices = self.prices_from(form)
+        model = (form.get("cost_model") or "").strip() or None
+        if model is not None and model not in prices:
             raise SwitchboardError(f"Cost model must be one of {sorted(prices)}.")
         self.repo.set_setting("policy", policy, ACTOR)
         self.repo.set_setting("model_prices", prices, ACTOR)
