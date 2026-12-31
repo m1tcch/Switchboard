@@ -166,3 +166,21 @@ def test_foreign_host_header_refused_on_agent_port(server, state):
     r = httpx.post(server, json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
                    headers={"Authorization": f"Bearer {key}", "Host": "evil.example.com"})
     assert r.status_code in (400, 421)
+
+
+def test_mcp_cross_case_get_query_audited_as_refusal(server, state):
+    from mcp import Client
+    other = AgentTools(state).query(agent(state, "CASE2"), "c1", "users", "p")
+    key = state.repo.create_agent_key("CASE1", "claude", "admin")
+
+    async def run():
+        async with Client(server, auth=Bearer(key)) as c:
+            try:
+                return await c.call_tool("get_query", {"query_id": other["query_id"]})
+            except Exception as e:  # some client versions raise on tool errors
+                return e
+
+    res = asyncio.run(run())
+    assert isinstance(res, Exception) or res.is_error
+    recs = [r for r in state.auditor.for_case("CASE1").read_all() if r["action"] == "agent.refused"]
+    assert recs and recs[-1]["details"] == {"tool": "get_query", "via": "mcp", "reason": recs[-1]["details"]["reason"]}

@@ -77,3 +77,27 @@ def test_rest_foreign_host_refused(state):
     app, _ = build(state)
     c = TestClient(app, base_url="http://evil.example.com")
     assert c.get("/api/v1", headers=h(state)).status_code == 400
+
+
+@pytest.mark.parametrize("tool,body", [
+    ("query", {"connection": "c1", "query": "x", "purpose": "p", "time_from": 5}),
+    ("query", {"connection": "c1", "query": "x", "purpose": 7}),
+    ("query", {"connection": "c1", "query": "x", "purpose": "p", "options": "x"}),
+    ("submit_batch", {"purpose": "p", "queries": ["not-a-dict"]}),
+    ("list_queries", {"limit": "abc"}),
+])
+def test_rest_wrong_types_are_400_and_leave_no_stuck_rows(api, state, tool, body):
+    r = api.post(f"/api/v1/{tool}", headers=h(state), json=body)
+    assert r.status_code == 400 and "error" in r.json()
+    with state.db.tx() as c:
+        stuck = c.execute("SELECT id FROM query WHERE status='checking'").fetchall()
+    assert stuck == []
+
+
+def test_rest_cross_case_access_audited_as_refusal(api, state):
+    other = api.post("/api/v1/query", headers=h(state, "CASE2"),
+                     json={"connection": "c1", "query": "x", "purpose": "p"}).json()
+    r = api.post("/api/v1/get_query", headers=h(state), json={"query_id": other["query_id"]})
+    assert r.status_code == 404
+    recs = [x for x in state.auditor.for_case("CASE1").read_all() if x["action"] == "agent.refused"]
+    assert recs and recs[-1]["details"]["tool"] == "get_query"

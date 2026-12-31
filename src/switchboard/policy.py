@@ -53,7 +53,10 @@ def _parse(value: str, name: str, now: datetime) -> datetime:
     if m:
         if name != "time_from":
             raise Refused("time_range", f"{name}: relative times are only accepted for time_from")
-        return now - timedelta(**{_UNITS[m.group(2)]: int(m.group(1))})
+        try:
+            return now - timedelta(**{_UNITS[m.group(2)]: int(m.group(1))})
+        except (OverflowError, ValueError):
+            raise Refused("time_range", f"{name} {value!r} is too far back") from None
     try:
         d = datetime.fromisoformat(v.replace("Z", "+00:00") if v.endswith("Z") else v)
     except ValueError:

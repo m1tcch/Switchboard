@@ -145,6 +145,11 @@ class Engine:
             self._audit(case_id, "query.refused", actor, {**base, "check": e.check, "reason": e.reason})
             return self._respond(agent, qid, {"status": "refused", "query_id": qid, "check": e.check,
                                               "reason": e.reason})
+        except Exception as e:  # never leave a row stuck in 'checking'
+            err = f"{type(e).__name__}: {e}"[:500]
+            self._update(case_id, qid, status="failed", error=err, finished_at=utcnow())
+            self._audit(case_id, "query.failed", actor, {**base, "error": err, "stage": "checks"})
+            return self._respond(agent, qid, {"status": "failed", "query_id": qid, "error": err})
         tf, tt = tr.iso() if tr else (None, None)
         self._update(case_id, qid, time_from=tf, time_to=tt, language=conn["platform"])
 

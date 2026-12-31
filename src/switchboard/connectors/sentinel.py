@@ -32,7 +32,7 @@ SENTINEL_API_VERSION = "2024-03-01"
 TABLES_API_VERSION = "2022-10-01"
 MAX_PAGES = 10
 TABLE_CACHE_SECONDS = 3600
-SAFE_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+SAFE_ID = re.compile(r"^(?!\.+$)[A-Za-z0-9._:-]{1,128}$")
 GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 DEDICATED_SCOPES: dict[str, list[str]] = {
