@@ -63,3 +63,11 @@ def test_svg_has_title_and_labels():
 def test_long_bar_labels_shortened_with_full_title():
     svg = charts.bar([("smoke-agent (SMOKE-1-LONG-CASE)", 5)], "t")
     assert "smoke-agent (SMOKE…" in svg and "<title>smoke-agent (SMOKE-1-LONG-CASE): 5</title>" in svg
+
+
+def test_time_axis_labels_do_not_overlap():
+    import re
+    buckets = [{"bucket": f"2026-12-30T{h:02d}", "succeeded": 1} for h in range(12)]
+    svg = charts.stacked_time(buckets, ["succeeded"])
+    xs = [float(x) for x in re.findall(r'<text x="([\d.]+)" y="[\d.]+" [^>]*>[\d-]+ \d\dh</text>', svg)]
+    assert len(xs) >= 2 and all(b - a >= 62 for a, b in zip(xs, xs[1:]))

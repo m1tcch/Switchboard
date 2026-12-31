@@ -5,6 +5,7 @@ Each mark carries a <title> (native hover tooltip) and values are drawn as text,
 
 from __future__ import annotations
 
+import math
 from html import escape
 
 INK, INK2, GRID, AXIS, SERIES = "#191919", "#666666", "#e7e7e7", "#c2c2c2", "#257de0"
@@ -61,6 +62,7 @@ def stacked_time(buckets: list[dict], keys: list[str]) -> str:
     h = legend_h + plot_h + bottom
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" role="img" viewBox="0 0 {width} {h}" width="100%">'
            f'<title>{title}</title>']
+    label_every = max(math.ceil(62 / (col_w + gap)), math.ceil(len(buckets) / 8))  # a label is ~60px wide
     x = left
     for k in keys:  # legend: swatch + name, identity never colour-alone
         out.append(f'<rect x="{x}" y="4" width="10" height="10" rx="2" fill="{STATUS_COLORS.get(k, SERIES)}"/>'
@@ -80,7 +82,7 @@ def stacked_time(buckets: list[dict], keys: list[str]) -> str:
             out.append(f'<rect x="{cx}" y="{y - hh + 1:.1f}" width="{col_w}" height="{max(hh - 2, 1):.1f}" rx="2" '
                        f'fill="{STATUS_COLORS.get(k, SERIES)}"><title>{escape(b["bucket"])} {escape(k)}: {n}</title></rect>')
             y -= hh
-        if i % max(1, len(buckets) // 8) == 0:
+        if i % label_every == 0:
             out.append(f'<text x="{cx}" y="{base_y + 14}" {FONT} fill="{INK2}">{escape(b["bucket"][5:13].replace("T", " "))}h</text>')
     out.append("</svg>")
     return "".join(out)
