@@ -51,7 +51,7 @@ DESCRIPTIONS = {
     "get_query": ("Status and result rows of a query (page with offset/limit)."),
     "list_queries": ("This case's query history, newest first."),
     "describe": ("Discover what a connection holds (Elastic: indices, fields; Sentinel: tables, "
-                             "table_plans)."),
+                 "table_plans; Splunk: indexes, sourcetypes, fields; SecOps: rules)."),
     "lookup": ("Run a platform lookup listed in status (e.g. list_incidents, get_incident, "
                              "get_document)."),
     "create_group": ("Create a group to organise queries: kind hypothesis/phase/system/topic, optional "

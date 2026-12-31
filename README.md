@@ -73,6 +73,21 @@ docker compose up -d
 
 The master key is written to `./secrets/master_key`. Back it up and keep it out of git: without it, stored credentials can't be read. Compose publishes both ports on 127.0.0.1 only, which is why it may serve plain HTTP inside the container.
 
+#### Upgrading in place
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+Everything lives in the `switchboard-data` volume and `./secrets`, so a new image keeps your cases, connections and their sign-ins, agent keys, query history, evidence, audit logs, usage and price settings. On start:
+
+- If the database needs new columns, Switchboard first saves a copy to `/data/backups/`, then upgrades it.
+- Approved queries that hadn't started yet run as soon as the server is back. Queries cut off mid-run are marked failed with "interrupted by restart" and can be rerun from the Queries page. Pending approvals stay pending.
+- If the master key doesn't match the data, Switchboard refuses to start instead of losing access to the stored sign-ins.
+
+You'll need to sign in to the admin UI again, and a device-code sign-in that was halfway through has to be restarted. Never run `docker compose down -v` or `init` with a new key file on an existing volume: `-v` deletes the data volume.
+
 ## Quick start
 
 1. **Set it up:** `switchboard init` creates the data folder, a master key (in the OS keyring) and the admin password.
@@ -99,7 +114,7 @@ curl -s http://127.0.0.1:8765/api/v1/status -H "Authorization: Bearer $SWITCHBOA
 | **Agent access** | MCP (streamable HTTP) at `/mcp` and a JSON web API at `/api/v1`, with 12 tools: `status`, `query`, `submit_batch`, `get_query`, `list_queries`, `describe`, `lookup`, `create_group`, `list_groups`, `move_query`, `record_finding`, `add_note`. One agent key per case |
 | **Sign-in methods** | API key or token, basic, session cookie, OAuth device code (sign in as yourself), OAuth client credentials. The method can differ per connection, because the access you're given won't always be the same |
 | **Connection setup** | A form per platform: pick the platform and sign-in method and fill in labelled fields (URL, mode, TLS, timeouts). Query limits and caller headers are form fields too; raw JSON stays available under "Advanced" |
-| **Read-only guard** | Per-platform allow-list of HTTP routes and methods, checked before any credential is attached. Query-language guards: KQL control commands and plugins, Elastic write APIs, scripts and ES\|QL commands, SPL commands that write or reach out (`collect`, `outputlookup`, `delete`, `sendemail`, `rest`, `script`, …) including ones hidden inside macros, which Splunk's parser expands before the check |
+| **Read-only guard** | Per-platform allow-list of HTTP routes and methods, checked before any credential is attached. Query-language guards: KQL control commands and plugins, Elastic write APIs, scripts and ES\|QL commands, SPL limited to a list of read-only commands (so `collect`, `outputlookup`, `sendemail`, `rest`, `map`, `from` and unknown app commands are refused), checked again after Splunk's parser expands macros. Google SecOps: GET-only UDM search and rule listing |
 | **Query controls** | Agent-set time ranges (ISO 8601 or `-24h`/`-7d`), a default range and a maximum span, concurrency and rate limits per connection, costly-query detection (for example Sentinel Basic/Auxiliary tables). Each can be set globally, per case or per connection |
 | **Approvals** | Manual, batch or auto per case, overridable per connection. One inbox at `/approvals` for every open case, with a count in the top bar. Approve or reject single queries, whole batches or everything in a case, with notes |
 | **Reruns** | A failed query can be rerun as-is from its page or in bulk from the history, when the error wasn't the query's fault: timeouts, network errors, a busy platform, a restart, or an expired sign-in once you've signed in again. Query errors such as bad syntax go back to the agent |
@@ -120,7 +135,7 @@ curl -s http://127.0.0.1:8765/api/v1/status -H "Authorization: Bearer $SWITCHBOA
 | Splunk | ✅ built | token, basic (session key), Splunk Web session cookie |
 | CrowdStrike Falcon | 🛠 next | OAuth client, browser login |
 | SentinelOne | 🛠 next | API token, browser login |
-| Google SecOps | 📋 planned | service account, OAuth |
+| Google SecOps | ✅ built | service account key, your own gcloud sign-in (refreshes itself), pasted access token. Chronicle API or the legacy Backstory API |
 | Velociraptor | 📋 planned | client certificate |
 
 > ⚠️ Elastic with a session cookie has been used against a real instance. Everything else is tested against simulated APIs built from vendor documentation, so expect fixes on first contact.
@@ -151,7 +166,7 @@ Time policy defaults: a 24 h range when the agent sets none, 30 days maximum, 2 
 ## Roadmap
 
 - **Next:** CrowdStrike and SentinelOne connectors, and a browser login helper for sites where you sign in as a regular user (SSO, MFA).
-- **Then:** Google SecOps and Velociraptor.
+- **Then:** Velociraptor.
 - **Later:**
   - named analyst accounts and SSO for Switchboard itself;
   - per-case isolation on a shared server;
@@ -168,7 +183,7 @@ Alpha. 280+ tests, and a local smoke test of the whole flow:
 - approve, run and audit, plus a refused write attempt;
 - the dashboards.
 
-Not yet tested: the Docker image, TLS serving, the Sentinel device-code sign-in against Microsoft, any real Sentinel or Splunk instance, and Elastic sign-in methods other than the session cookie.
+Not yet tested: the Docker image, TLS serving, the Sentinel device-code sign-in against Microsoft, any real Sentinel, Splunk or Google SecOps instance, and Elastic sign-in methods other than the session cookie.
 
 `legacy/` holds the two earlier single-platform harnesses (Sentinel, Elastic) that the connectors were ported from.
 

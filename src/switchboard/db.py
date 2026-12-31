@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -49,17 +51,41 @@ CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, case_id TEXT, agent_key
 
 
 MIGRATIONS = [("usage", "model", "TEXT"), ("usage", "out_tokens", "INTEGER DEFAULT 0"), ("agent_key", "model", "TEXT"),
-              ("query", "rerun_of", "TEXT"), ("query", "requested_time_json", "TEXT")]
+              ("query", "rerun_of", "TEXT"), ("query", "requested_time_json", "TEXT"),
+              ("query", "error_kind", "TEXT")]
+
+
+# Bump when SCHEMA or MIGRATIONS change: a data folder below it is backed up before it is upgraded.
+SCHEMA_VERSION = 1
+log = logging.getLogger("switchboard")
+
+
+def _backup_before_upgrade(conn: sqlite3.Connection, path: Path, version: int) -> None:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    dest = path.parent / "backups" / f"switchboard-{stamp}-before-v{SCHEMA_VERSION}.db"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    out = sqlite3.connect(dest)
+    try:
+        conn.backup(out)
+    finally:
+        out.close()
+    log.warning("Upgrading the database from schema v%s to v%s; copy saved to %s", version, SCHEMA_VERSION, dest)
 
 
 def connect(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    existing = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='query'").fetchone()
+    if existing and version < SCHEMA_VERSION:
+        _backup_before_upgrade(conn, path, version)
     conn.executescript(SCHEMA)
     for table, col, kind in MIGRATIONS:  # columns added after v0.1; CREATE IF NOT EXISTS never adds them
         if col not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
+    if version < SCHEMA_VERSION:
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     return conn
 
 
