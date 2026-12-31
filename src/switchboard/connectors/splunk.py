@@ -21,14 +21,24 @@ from .base import AuthMaterial, Connector, Result, columns_of
 POLL_SECONDS = (0.5, 1.0, 2.0, 3.0)
 PAGE = 50_000  # Splunk's default maxresultrows per results request
 
-# Commands that write (indexes, lookups, files, models), send data out, run code, or call arbitrary REST.
-BLOCKED = {"collect", "mcollect", "meventcollect", "tscollect", "summaryindex", "outputlookup", "outputcsv",
-           "outputtext", "sendemail", "sendalert", "sendresults", "delete", "script", "run", "runshellscript",
-           "dump", "rest", "savedsearch", "dbxquery", "dbxoutput", "fit", "deletemodel", "curl", "crawl", "input"}
-_STR = re.compile(r'"(?:[^"\\]|\\.)*"')
-_CMD = re.compile(r"[|\[]\s*([A-Za-z_]\w*)")
+# Read-only search commands. Anything else is refused: a block list can't keep up with app-added commands, and
+# commands like map and from run searches (or saved searches) that a static check never sees.
+ALLOWED = {
+    "search", "where", "eval", "stats", "eventstats", "streamstats", "chart", "timechart", "table", "fields",
+    "rename", "sort", "head", "tail", "reverse", "dedup", "uniq", "rex", "regex", "top", "rare", "transaction",
+    "lookup", "inputlookup", "spath", "makemv", "mvexpand", "mvcombine", "nomv", "fillnull", "filldown", "bin",
+    "bucket", "convert", "addinfo", "join", "append", "appendcols", "appendpipe", "tstats", "mstats", "metadata",
+    "metasearch", "fieldsummary", "datamodel", "makeresults", "return", "format", "iplocation", "xyseries",
+    "untable", "multisearch", "union", "foreach", "accum", "delta", "autoregress", "eventcount", "contingency",
+    "correlate", "cluster", "anomalydetection", "timewrap", "strcat", "replace", "extract", "kv", "xmlkv",
+    "multikv", "rangemap", "addtotals", "addcoltotals", "transpose", "abstract", "highlight", "geostats", "gentimes",
+    "erex", "kvform", "xpath", "selfjoin", "set", "predict", "trendline", "outlier", "associate", "arules",
+    "analyzefields", "findtypes", "typer", "tags", "searchtxn", "mcatalog", "inputcsv",
+}  # not here on purpose: map, from, loadjob, savedsearch, rest, collect, outputlookup, sendemail, delete, script
+_CMD = re.compile(r"[|\[]\s*([A-Za-z_]\w*)(?!\s*[=<>!])")  # "[index=x" is an implicit search, not a command
 TIME_OVERRIDE = re.compile(r"(?<![\w.])(earliest|latest|_index_earliest|_index_latest|starttime|endtime|starttimeu|"
-                           r"endtimeu)\s*=", re.IGNORECASE)
+                           r"endtimeu|(?:start|end)?(?:days|hours|minutes|months)ago|"
+                           r"searchtimespan(?:days|hours|minutes|months))\s*=", re.IGNORECASE)
 _NAME = re.compile(r"^[A-Za-z0-9_*:.-]{1,128}$")
 
 _WEB = re.compile(r"^/[A-Za-z]{2}-[A-Za-z]{2}/splunkd/__raw(?=/services/)")
@@ -43,12 +53,41 @@ GET_ROUTES = [(re.compile(p), n) for p, n in [
 JOB_CREATE = re.compile(r"/services/search/(v2/)?jobs")
 JOB_CONTROL = re.compile(rf"/services/search/(v2/)?jobs/{_SID}/control")
 JOB_KEYS = {"search", "earliest_time", "latest_time", "exec_mode", "output_mode"}
+RESERVED_SIDS = {"export", "oneshot"}  # /jobs/export and /jobs/oneshot run searches; they are not job ids
+GET_PARAMS = {"job.status": {"output_mode"}, "job.results": {"output_mode", "count", "offset"},
+              "parser": {"q", "parse_only", "output_mode"}, "indexes": {"output_mode", "count"},
+              "whoami": {"output_mode"}}
 WRITE_CAPS = {"admin_all_objects", "delete_by_keyword", "can_delete", "indexes_edit", "run_collect", "run_mcollect",
               "output_file", "change_authentication", "run_sendalert", "run_dump"}
 
 
+def _mask(spl: str, keep_comments: bool = False) -> str:
+    """Hide quoted strings and ``` comments, scanning left to right as Splunk does, so a quote inside a comment
+    (or ``` inside a string) can't hide a command. A string becomes "s", or "*" if it holds a wildcard."""
+    out, i, n = [], 0, len(spl)
+    while i < n:
+        if spl.startswith("```", i):
+            j = spl.find("```", i + 3)
+            if j < 0:
+                raise Refused("guard", "the SPL has an unclosed ``` comment")
+            out.append(" " + spl[i + 3:j] + " " if keep_comments else " ")
+            i = j + 3
+        elif spl[i] == '"':
+            j = i + 1
+            while j < n and spl[j] != '"':
+                j += 2 if spl[j] == "\\" else 1
+            if j >= n:
+                raise Refused("guard", "the SPL has an unbalanced double quote")
+            out.append('"*"' if "*" in spl[i:j] else '"s"')
+            i = j + 1
+        else:
+            out.append(spl[i])
+            i += 1
+    return "".join(out)
+
+
 def _strip_strings(spl: str) -> str:
-    return _STR.sub('""', spl)
+    return _mask(spl)
 
 
 def normalize(spl: str) -> str:
@@ -56,9 +95,9 @@ def normalize(spl: str) -> str:
     return s if s.startswith("|") or re.match(r"(?i)search\b", s) else f"search {s}"
 
 
-def commands(spl: str) -> list[str]:
+def commands(spl: str, keep_comments: bool = False) -> list[str]:
     """Every command name in the SPL, subsearches included (quoted strings ignored)."""
-    s = _strip_strings(spl).strip()
+    s = _mask(spl, keep_comments).strip()
     names = [] if s.startswith("|") else ["search"]
     return names + [m.group(1) for m in _CMD.finditer(s)]
 
@@ -66,12 +105,28 @@ def commands(spl: str) -> list[str]:
 def check_spl(spl: str) -> None:
     if not (spl or "").strip():
         raise Refused("guard", "the SPL is empty")
-    bad = sorted({c.lower() for c in commands(spl)} & BLOCKED)
+    # comment text is checked too: refusing a command inside a comment costs nothing, missing one could
+    bad = sorted({c.lower() for c in commands(spl) + commands(spl, keep_comments=True)} - ALLOWED)
     if bad:
-        raise Refused("guard", f"SPL command(s) {bad} can write data, send it out or run code; "
-                               "Switchboard only runs read-only searches")
+        raise Refused("guard", f"SPL command(s) {bad} are not on Switchboard's read-only list (commands that "
+                               "write, send data out, run code or run other searches are refused)")
     if TIME_OVERRIDE.search(_strip_strings(spl)):
         raise Refused("time_range", "set the time with time_from/time_to, not earliest=/latest= inside the SPL")
+
+
+def _segments(s: str) -> list[str]:
+    """The main search and each [subsearch], brackets removed from the outer text."""
+    out, stack = [], [[]]
+    for ch in s:
+        if ch == "[":
+            stack.append([])
+        elif ch == "]" and len(stack) > 1:
+            out.append("".join(stack.pop()).strip())
+        else:
+            stack[-1].append(ch)
+    while len(stack) > 1:
+        out.append("".join(stack.pop()).strip())
+    return ["".join(stack[0]).strip()] + [normalize(x) for x in out if x]
 
 
 def _command_names(obj: Any) -> set[str]:
@@ -96,9 +151,10 @@ class SplunkConnector(Connector):
     platform = "splunk"
     auth_methods = ("token", "basic", "session_cookie")
     languages = ("SPL. A bare search gets 'search' prepended; generating commands start with '|'. Set the time with "
-                 "time_from/time_to (earliest=/latest= in the SPL are refused). Write, export and REST commands "
-                 "(collect, outputlookup, sendemail, delete, rest, ...) are refused. Searches without an index= "
-                 "(or index=*) need the analyst's approval.")
+                 "time_from/time_to (earliest=/latest= in the SPL are refused). Only read-only commands are "
+                 "accepted (search, stats, eval, rex, lookup, tstats, ...); commands that write, send data out, "
+                 "run code or run other searches (collect, outputlookup, sendemail, rest, map, from, ...) are "
+                 "refused. Searches without a specific index= need the analyst's approval.")
     config_fields = (
         {"name": "url", "label": "URL", "required": True, "placeholder": "https://splunk.example.com:8089",
          "help": "REST API (management port, usually 8089), or Splunk Web (usually 8000) for cookie sign-in."},
@@ -134,10 +190,24 @@ class SplunkConnector(Connector):
             raise Refused("allowlist", f"path segments . and .. are not allowed ({parts.path})")
         path = _WEB.sub("", parts.path.rstrip("/"))
         method = method.upper()
+        if parts.query:
+            raise Refused("allowlist", "query strings must be passed as checked parameters, not in the URL")
+        params = params or {}
         if method == "GET":
             for rx, name in GET_ROUTES:
-                if rx.fullmatch(path):
-                    return name
+                m = rx.fullmatch(path)
+                if not m:
+                    continue
+                if name.startswith("job.") and path.split("/")[-1 if name == "job.status" else -2] in RESERVED_SIDS:
+                    raise Refused("allowlist", f"{path} runs a search on GET; it is not allowed")
+                extra = set(params) - GET_PARAMS[name]
+                if extra:
+                    raise Refused("allowlist", f"parameter(s) {sorted(extra)} are not allowed on {name}")
+                if name == "parser":
+                    check_spl(str(params.get("q") or ""))
+                return name
+        elif params:
+            raise Refused("allowlist", "POST requests take their fields in the body only")
         elif method == "POST" and JOB_CREATE.fullmatch(path):
             b = body if isinstance(body, dict) else {}
             extra = set(b) - JOB_KEYS
@@ -156,14 +226,21 @@ class SplunkConnector(Connector):
         check_spl(normalize(query))
 
     def is_costly(self, ctx, query: str, options: dict) -> bool:
-        s = _strip_strings(normalize(query))
-        if s.startswith("|"):
-            return False  # generating commands (tstats, inputlookup, metadata) do not scan raw events
-        lead = s.split("|", 1)[0]
-        if re.search(r"(?i)\bindex\s+in\s*\(", lead):
-            return False
-        values = re.findall(r'(?i)\bindex\s*=\s*"?([^\s"|)]+)', lead)
-        return not values or all(v == "*" for v in values)
+        """Costly unless every search (main and subsearches) names specific indexes: no index, a wildcard,
+        or an exclusion (NOT index=, index!=) means scanning everything."""
+        s = _mask(normalize(query))
+        if re.search(r"(?i)\bNOT\s+index\b|\bindex\s*!=", s):
+            return True
+        for seg in _segments(s):
+            if seg.startswith("|"):
+                continue  # generating command (tstats, inputlookup, metadata, multisearch); its subsearches count
+            lead = seg.split("|", 1)[0]
+            values = re.findall(r'(?i)\bindex\s*=\s*("?[^\s|)]+)', lead)
+            for group in re.findall(r"(?i)\bindex\s+in\s*\(([^)]*)\)", lead):
+                values += [v for v in re.split(r"[\s,]+", group) if v]
+            if not values or any("*" in v for v in values):
+                return True
+        return False
 
     # ------------------------------------------------------------------ transport
     @staticmethod
@@ -196,9 +273,13 @@ class SplunkConnector(Connector):
                 raise Refused("guard", f"the SPL uses macros, and Splunk's parser could not expand them to check "
                                        f"them ({str(e)[:200]}); write the search without macros") from None
             return
-        bad = sorted(_command_names(parsed) & BLOCKED)
+        if "_non_json_body" in parsed:
+            if "`" in _strip_strings(spl):
+                raise Refused("guard", "the SPL uses macros, and Splunk's parser gave no readable answer to check them")
+            return
+        bad = sorted(_command_names(parsed) - ALLOWED)
         if bad:
-            raise Refused("guard", f"after macro expansion the SPL runs {bad}, which can write data or send it out")
+            raise Refused("guard", f"after macro expansion the SPL runs {bad}, which are not on the read-only list")
         if TIME_OVERRIDE.search(json.dumps(parsed)):
             raise Refused("time_range", "after macro expansion the SPL sets earliest=/latest=; use time_from/time_to")
 

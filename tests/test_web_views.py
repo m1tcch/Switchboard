@@ -187,3 +187,10 @@ def test_dashboard_homepage_has_attention_cases_and_live_refresh(client, state):
     assert "success rate" in page and "?range=7d" in page
     assert "Auto-update" in page
     assert client.get("/?range=24h").status_code == 200 and client.get("/?range=bogus").status_code == 200
+
+
+def test_query_history_page_renders_once_with_filters(client, state):
+    state.engine.submit(state.agent, "c1", "users", "one query")
+    page = client.get("/cases/C1/queries").text
+    assert page.count("<h1>Query history</h1>") == 1 and page.count("one query") == 1
+    assert 'class="filters"' in page and "<nav" in page and len(page) < 50_000
