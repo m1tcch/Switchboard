@@ -17,6 +17,8 @@ services:
       - switchboard-data:/data
       - ./secrets:/run/secrets
     restart: unless-stopped
+    init: true               # forwards docker stop's SIGTERM so the server shuts down cleanly
+    stop_grace_period: 30s
 
 volumes:
   switchboard-data:

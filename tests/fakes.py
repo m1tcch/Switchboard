@@ -55,6 +55,8 @@ class StubConnector(Connector):
     def run_query(self, ctx, query, tr, options):
         r = ctx.http("POST", "https://api.test/v1/search",
                      json={"q": query, "from": tr.iso()[0] if tr else None, "to": tr.iso()[1] if tr else None})
+        if r.status_code >= 400:
+            raise SwitchboardError(f"Stub returned HTTP {r.status_code}: {r.text[:200]}")
         data = r.json()
         rows = data.get("rows", [])
         return Result(columns=sorted({k for row in rows for k in row}), rows=rows, raw=data)

@@ -19,6 +19,9 @@ from . import caller, connectors
 from .util import AuthRequired, Refused, SwitchboardError, canonical_json, sha256_hex
 
 DEFAULT_TIMEOUT = 180.0
+BUSY_STATUSES = (429, 503)  # the platform did not run the request: rate limit, quota or overload
+BUSY_RETRIES = 2
+BUSY_MAX_WAIT = 30.0
 REQUEST_ID_HEADERS = ("request-id", "x-ms-request-id", "x-request-id", "x-opaque-id", "x-cs-traceid",
                       "x-goog-request-id")
 
@@ -51,6 +54,14 @@ class Gateway:
     def context(self, connection: dict, query_id: str | None = None, deadline: float | None = None,
                 actor: str = "system") -> "RunContext":
         return RunContext(self, connection, query_id, deadline, actor)
+
+
+def _retry_after(resp: httpx.Response, attempt: int) -> float:
+    try:
+        wait = float(resp.headers.get("retry-after", ""))
+    except ValueError:  # missing, or an HTTP date: back off 2 s, then 4 s
+        wait = 2.0 * 2 ** attempt
+    return min(max(wait, 0.0), BUSY_MAX_WAIT)
 
 
 class RunContext:
@@ -95,6 +106,12 @@ class RunContext:
         ident = caller.headers(conn.get("caller"))
         try:
             resp = self._send(method, url, route, params, json, data, headers, resource, cred["secret"], ident)
+            for attempt in range(BUSY_RETRIES):
+                if resp.status_code not in BUSY_STATUSES:
+                    break
+                self.sleep(_retry_after(resp, attempt))  # raises the query timeout if it would pass the deadline
+                resp = self._send(method, url, route, params, json, data, headers, resource,
+                                  (self.repo.get_credential(conn["id"]) or cred)["secret"], ident)
             if resp.status_code == 401:
                 new = self.connector.refresh(cred["secret"], conn, self.gateway.client_for(conn))
                 if new:
