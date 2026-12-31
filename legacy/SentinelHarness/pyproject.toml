@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sentinel-harness"
+version = "0.1.0"
+description = "Read-only, fully audited investigation harness for Microsoft Sentinel / Defender advanced hunting and Log Analytics, exposed to Claude as an MCP server."
+requires-python = ">=3.11"
+dependencies = [
+    "azure-identity>=1.19",
+    "requests>=2.31",
+    "mcp>=1.2",
+]
+
+[project.optional-dependencies]
+broker = ["azure-identity-broker>=1.2"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+sentinel-harness = "sentinel_harness.cli:main"
+sentinel-harness-mcp = "sentinel_harness.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

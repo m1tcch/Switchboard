@@ -1,0 +1,22 @@
+# Local, single analyst. Ports are published on 127.0.0.1 only, so plaintext HTTP inside the container is
+# allowed. For a central host, drop SWITCHBOARD_ALLOW_PLAINTEXT_IN_CONTAINER, mount a certificate and set
+# SWITCHBOARD_TLS_CERT / SWITCHBOARD_TLS_KEY and SWITCHBOARD_ALLOWED_HOSTS.
+#
+# First run:
+#   docker compose run --rm switchboard init --key-file /run/secrets/master_key
+# (writes ./secrets/master.key; back it up and keep it out of git)
+services:
+  switchboard:
+    build: .
+    environment:
+      SWITCHBOARD_ALLOW_PLAINTEXT_IN_CONTAINER: "1"
+    ports:
+      - "127.0.0.1:8765:8765"   # agent: MCP at /mcp, web API at /api/v1
+      - "127.0.0.1:8766:8766"   # admin UI
+    volumes:
+      - switchboard-data:/data
+      - ./secrets:/run/secrets
+    restart: unless-stopped
+
+volumes:
+  switchboard-data:

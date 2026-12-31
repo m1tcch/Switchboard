@@ -15,6 +15,11 @@ def get(platform: str):
         raise SwitchboardError(f"Unknown platform {platform!r}. Known: {sorted(REGISTRY)}") from None
 
 
+def platforms() -> list[str]:
+    _load()
+    return sorted(REGISTRY)
+
+
 _loaded = False
 
 
