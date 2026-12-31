@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="Switchboard logo" width="112">
+  <img src="assets/logo.png" alt="Switchboard logo" width="128">
 </p>
 
 <h1 align="center">Switchboard</h1>

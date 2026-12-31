@@ -4,11 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Switchboard{% endblock %} · Switchboard</title>
+<link rel="icon" href="/static/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="/static/favicon-32.png">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="/">Switchboard</a>
+  <a class="brand" href="/"><img src="/static/favicon-32.png" alt="" width="20" height="20">Switchboard</a>
   {% if csrf %}
   <nav>
     <a href="/">Dashboard</a>

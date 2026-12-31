@@ -216,3 +216,10 @@ def test_platform_calls_run_off_the_event_loop(client, state, monkeypatch):
     monkeypatch.setattr(stub, "probe", where(stub.probe))
     test_create_case_connection_and_credential(client, state)
     assert seen and all(w == "worker" for _, w in seen), seen
+
+
+def test_favicon_linked_and_served(client):
+    page = client.get("/login").text
+    assert 'rel="icon"' in page and "/static/favicon.ico" in page
+    for f in ("favicon.ico", "favicon-32.png", "apple-touch-icon.png"):
+        assert client.get(f"/static/{f}").status_code == 200, f
