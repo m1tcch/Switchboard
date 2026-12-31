@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 from starlette.routing import Mount, Route
@@ -308,4 +310,6 @@ class Web:
 def build(state) -> Starlette:
     web = Web(state)
     from .views import Views
-    return Starlette(routes=Views(web).routes() + web.routes())
+    hosts = [h.strip("[]") for h in state.settings.allowed_hosts]
+    return Starlette(routes=Views(web).routes() + web.routes(),
+                     middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=hosts)])

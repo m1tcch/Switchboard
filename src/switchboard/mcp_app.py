@@ -11,6 +11,7 @@ import json
 from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 
 from . import connectors, metrics
 from .util import NotFound, SwitchboardError
@@ -207,7 +208,11 @@ def build(state):
     def add_note(ctx: Context, text: str, group_id: str | None = None) -> dict:
         return safe(tools.add_note, agent_of(ctx), text, group_id)
 
-    app = server.streamable_http_app(host=state.settings.bind)
+    hosts = state.settings.allowed_hosts  # explicit, so protection stays on when bound to 0.0.0.0
+    sec = TransportSecuritySettings(allowed_hosts=[h for x in hosts for h in (x, f"{x}:*")],
+                                    allowed_origins=[f"{sch}://{x}{port}" for x in hosts for sch in ("http", "https")
+                                                     for port in ("", ":*")])
+    app = server.streamable_http_app(host=state.settings.bind, transport_security=sec)
     return AgentKeyMiddleware(app, state), server
 
 
