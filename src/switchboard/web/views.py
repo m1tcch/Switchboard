@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import zipfile
+from datetime import datetime, timedelta, timezone
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
@@ -47,26 +48,75 @@ class Views:
         return [dict(r) for r in self.s.db.conn.execute(sql, tuple(args))]
 
     # ------------------------------------------------------------------ dashboard
+    RANGES = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30)}
+    COST_PARTS = {"results read": "#257de0", "calls written": "#f47230", "context re-reads": "#00b894"}
+
     async def dashboard(self, request: Request) -> Response:
         p = request.query_params
         case_id = p.get("case") or None
         if case_id:
             self.repo.get_case(case_id)
+        rng = p.get("range") if p.get("range") in self.RANGES else None
+        since = p.get("since") or None
+        if rng and not since:
+            since = (datetime.now(timezone.utc) - self.RANGES[rng]).strftime("%Y-%m-%dT%H:%M:%SZ")
         filt = {"case_id": case_id, "connection": p.get("connection") or None, "group_id": p.get("group") or None,
-                "since": p.get("since") or None, "until": p.get("until") or None}
+                "since": since, "until": p.get("until") or None}
         s = metrics.summary(self.s.db, **filt)
+        t = s["tokens"]
         keys = [k for k in STATUS_KEYS if any(k in b for b in s["over_time"])]
+        outcome = ["succeeded", "failed", "refused"]
+        cost_rows = lambda items, name: [(name(r), {"results read": r["in_cost_usd"], "calls written": r["out_cost_usd"],
+                                                    "context re-reads": r["context_cost_usd"]}) for r in items]
+        cases = self.repo.list_cases()
         return self.w.render(request, "dashboard.html", {
-            "s": s, "f": filt, "cases": self.repo.list_cases(),
+            "s": s, "f": filt, "range": rng, "cases": cases, "ranges": list(self.RANGES),
             "chart_time": charts.stacked_time(s["over_time"], keys),
-            "chart_platform": charts.bar([(r["platform"] or "?", r["queries"]) for r in s["by_platform"]],
-                                         "Queries by platform"),
-            "chart_volume": charts.bar([(r["connection"] or "?", r["rows"]) for r in s["by_connection"]],
-                                       "Rows returned by connection"),
-            "chart_tokens": charts.bar([(f"{r['label'] or 'key ' + str(r['agent_key_id'])} ({r['case_id']})", r["tokens"])
-                                        for r in s["tokens"]["per_agent"]], "Estimated tokens by agent key"),
-            "pending": sum(len(self.s.engine.pending(c["id"])) for c in self.repo.list_cases()
-                           if not case_id or c["id"] == case_id)})
+            "chart_outcome": charts.stacked_bar([(r["platform"] or "?", r) for r in s["by_platform"]], outcome,
+                                                "Outcome by platform"),
+            "chart_volume": charts.bar([(r["connection"] if case_id else f"{r['connection']} · {r['case_id']}", r["rows"])
+                                        for r in s["by_connection"]], "Rows returned by connection"),
+            "chart_model": charts.stacked_bar(cost_rows(t["by_model"], lambda r: r["model"]), list(self.COST_PARTS),
+                                              "Estimated cost by model", self.COST_PARTS, money=True),
+            "chart_agent": charts.stacked_bar(
+                cost_rows(t["per_agent"], lambda r: f"{r['label'] or 'key ' + str(r['agent_key_id'])} ({r['case_id']})"),
+                list(self.COST_PARTS), "Estimated cost by agent key", self.COST_PARTS, money=True),
+            "chart_cumulative": charts.line([(b["bucket"], b["total_usd"]) for b in t["cumulative"]],
+                                            "Cumulative estimated cost", money=True),
+            "cost_colors": self.COST_PARTS,
+            **self._attention(case_id, cases)})
+
+    def _attention(self, case_id: str | None, cases: list[dict]) -> dict:
+        """What needs the analyst now, plus a per-case overview, for the homepage."""
+        scope = [c for c in cases if not case_id or c["id"] == case_id]
+        db = self.s.db.conn
+        pending = {c["id"]: len(self.s.engine.pending(c["id"])) for c in scope}
+        reauth = [dict(r) for r in db.execute(
+            "SELECT case_id, name, platform, status, status_detail FROM connection WHERE status!='ok'"
+            + (" AND case_id=?" if case_id else "") + " ORDER BY case_id, name", (case_id,) if case_id else ())]
+        failed = []
+        for c in scope:
+            recent = self._queries(c["id"], "failed", limit=20)
+            failed += [dict(q, case_id=c["id"]) for q in self._with_advice(c["id"], recent) if q.get("can_rerun")]
+        failed.sort(key=lambda q: q["created_at"] or "", reverse=True)
+        proposed = db.execute("SELECT COUNT(*) FROM finding WHERE status='proposed'"
+                              + (" AND case_id=?" if case_id else ""), (case_id,) if case_id else ()).fetchone()[0]
+        overview = []
+        for c in scope:
+            r = db.execute("SELECT COUNT(*), SUM(status='succeeded'), SUM(status='failed'), SUM(status='refused'), "
+                           "MAX(created_at) FROM query WHERE case_id=?", (c["id"],)).fetchone()
+            conns = db.execute("SELECT COUNT(*), SUM(status!='ok') FROM connection WHERE case_id=?", (c["id"],)).fetchone()
+            overview.append({"case": c, "queries": r[0], "succeeded": r[1] or 0, "failed": r[2] or 0,
+                             "refused": r[3] or 0, "last": r[4], "connections": conns[0], "reauth": conns[1] or 0,
+                             "pending": pending[c["id"]]})
+        recent = db.execute("SELECT q.id, q.case_id, q.status, q.purpose, q.created_at, q.duration_ms, q.row_count, "
+                            "cn.name AS connection FROM query q LEFT JOIN connection cn ON cn.id=q.connection_id"
+                            + (" WHERE q.case_id=?" if case_id else "") + " ORDER BY q.created_at DESC LIMIT 12",
+                            (case_id,) if case_id else ()).fetchall()
+        return {"pending": sum(pending.values()), "reauth": reauth, "rerunnable": failed[:10],
+                "rerunnable_total": len(failed), "proposed": proposed, "overview": overview,
+                "recent": [dict(r) for r in recent],
+                "active_cases": sum(1 for c in scope if c["status"] == "open")}
 
     async def activity(self, request: Request) -> Response:
         case_id = request.query_params.get("case")

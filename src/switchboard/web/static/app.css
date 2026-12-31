@@ -53,5 +53,9 @@ fieldset.grid legend { font-weight:600; padding:0 .3rem; }
 fieldset[hidden] { display:none; }
 .hint { margin:0; font-size:.85rem; }
 .prices input { width:100%; box-sizing:border-box; } .prices td { padding:.15rem .3rem; }
-.badge { display:inline-block; min-width:1.2em; padding:0 .35em; border-radius:999px; background:#b3261e; color:#fff; font-size:.8em; text-align:center; }
+nav .badge { display:inline-block; min-width:1.2em; padding:0 .35em; border-radius:999px; background:#b3261e; color:#fff; font-size:.8em; text-align:center; }
 nav a.attention { font-weight:600; }
+.attention ul { margin:.2rem 0 1rem; padding-left:1.2rem; }
+.filters a[aria-current] { font-weight:600; text-decoration:none; }
+.filters label.auto { margin-left:1rem; display:inline-flex; flex-direction:row; align-items:center; gap:.3rem; }
+.card a { color:inherit; text-decoration:none; display:block; }

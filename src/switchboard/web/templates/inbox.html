@@ -4,7 +4,7 @@
 {% block body %}
 <h1>Waiting for approval <small>all cases</small></h1>
 <p class="meta">Every query an agent is waiting on, across open cases. Queries flagged as costly wait here whatever the
-  case's approval mode. This page refreshes itself while nothing is selected.</p>
+  case's approval mode.</p>
 <div id="live">
 {% for item in cases %}
 <h2><a href="/cases/{{ item.case.id }}">{{ item.case.id }}</a> <small>{{ item.case.title }} · {{ item.case.approval_mode }} mode</small></h2>

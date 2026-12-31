@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+import math
+from datetime import datetime, timedelta
 from typing import Any
 
 from .util import utcnow
@@ -131,9 +132,10 @@ def summary(db, case_id: str | None = None, connection: str | None = None, group
                                       "ORDER BY queries DESC", a)]
     by_connection = [dict(r) for r in q(f"SELECT q.case_id AS case_id, cn.name AS connection, cn.platform AS platform, "
                                         f"{agg} {base} GROUP BY q.case_id, cn.name ORDER BY queries DESC", a)]
-    buckets: dict[str, dict] = {}
-    for b, st, n in q(f"SELECT substr(q.created_at,1,13), q.status, COUNT(*) {base} GROUP BY 1, 2 ORDER BY 1", a):
-        buckets.setdefault(b, {"bucket": b})[st] = n
+    hourly = q(f"SELECT substr(q.created_at,1,13), q.status, COUNT(*) {base} GROUP BY 1, 2 ORDER BY 1", a).fetchall()
+    unit, over_time = _fill_buckets(hourly)
+    durs = sorted(r[0] for r in q(f"SELECT q.duration_ms {base} AND q.status='succeeded' AND q.duration_ms IS NOT NULL", a))
+    pct = lambda p: durs[max(math.ceil(p * len(durs)) - 1, 0)] if durs else None  # nearest rank
     reasons = ("CASE WHEN q.refusal_check IS NOT NULL THEN q.refusal_check || ': ' || COALESCE(q.error,'') "
                "ELSE COALESCE(q.error,'') END")
     top = lambda st: [{"reason": r[0], "count": r[1]} for r in
@@ -159,8 +161,28 @@ def summary(db, case_id: str | None = None, connection: str | None = None, group
              f"COALESCE(u.out_tokens,0), u.ts {ubase} ORDER BY u.ts, u.id", tuple(ua)).fetchall()
     tokens = _token_costs(rows, prices, default)
     return {"by_status": by_status, "by_platform": by_platform, "by_connection": by_connection,
-            "over_time": list(buckets.values()), "top_refusals": top("refused"), "top_errors": top("failed"),
-            "tokens": tokens}
+            "over_time": over_time, "bucket": unit, "top_refusals": top("refused"), "top_errors": top("failed"),
+            "duration_ms": {"p50": pct(0.5), "p95": pct(0.95), "count": len(durs)}, "tokens": tokens}
+
+
+def _fill_buckets(hourly) -> tuple[str, list[dict]]:
+    """Status counts per hour, or per day past 3 days, with empty buckets kept so gaps show as gaps."""
+    if not hourly:
+        return "hour", []
+    first = datetime.fromisoformat(hourly[0][0] + ":00")
+    last = datetime.fromisoformat(hourly[-1][0] + ":00")
+    daily = (last - first) > timedelta(days=3)
+    step, width = (timedelta(days=1), 10) if daily else (timedelta(hours=1), 13)
+    out: dict[str, dict] = {}
+    t = first.replace(hour=0) if daily else first
+    while t <= last:
+        key = t.isoformat()[:width]
+        out[key] = {"bucket": key}
+        t += step
+    for b, st, n in hourly:
+        d = out[b[:width]]
+        d[st] = d.get(st, 0) + n
+    return ("day" if daily else "hour"), list(out.values())
 
 
 def _token_costs(rows, prices: dict, default: str) -> dict:
@@ -172,7 +194,7 @@ def _token_costs(rows, prices: dict, default: str) -> dict:
     """
     def bucket(d: dict, key, **init) -> dict:
         return d.setdefault(key, {**init, "tokens": 0, "out_tokens": 0, "reread_tokens": 0, "cost_usd": 0.0,
-                                  "context_cost_usd": 0.0})
+                                  "in_cost_usd": 0.0, "out_cost_usd": 0.0, "context_cost_usd": 0.0})
 
     agents, cases, models, by_tool, over_time = {}, {}, {}, {}, {}
     carry, last = {}, {}
@@ -196,6 +218,8 @@ def _token_costs(rows, prices: dict, default: str) -> dict:
             b["out_tokens"] += tout
             b["reread_tokens"] += reread
             b["cost_usd"] += direct
+            b["in_cost_usd"] += tin * ri
+            b["out_cost_usd"] += tout * ro
             b["context_cost_usd"] += ctx
         by_tool[tool] = by_tool.get(tool, 0) + tin
         if ts:
@@ -204,8 +228,13 @@ def _token_costs(rows, prices: dict, default: str) -> dict:
             ob["context_cost_usd"] += ctx
     order = lambda d: sorted(d.values(), key=lambda b: -(b["cost_usd"] + b["context_cost_usd"]))
     tot = lambda f: sum(b[f] for b in cases.values())
+    run, cumulative = 0.0, []
+    for b in over_time.values():
+        run += b["cost_usd"] + b["context_cost_usd"]
+        cumulative.append({"bucket": b["bucket"], "total_usd": run})
     return {"total": tot("tokens"), "out_total": tot("out_tokens"), "reread_total": tot("reread_tokens"),
             "cost_usd": tot("cost_usd"), "context_cost_usd": tot("context_cost_usd"),
             "cost_with_context_usd": tot("cost_usd") + tot("context_cost_usd"), "model": default,
             "per_agent": order(agents), "per_case": order(cases), "by_model": order(models),
-            "by_tool": dict(sorted(by_tool.items(), key=lambda kv: -kv[1])), "cost_over_time": list(over_time.values())}
+            "by_tool": dict(sorted(by_tool.items(), key=lambda kv: -kv[1])), "cost_over_time": list(over_time.values()),
+            "cumulative": cumulative, "in_cost_usd": tot("in_cost_usd"), "out_cost_usd": tot("out_cost_usd")}

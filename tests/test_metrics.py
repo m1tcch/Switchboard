@@ -62,7 +62,7 @@ def test_svg_has_title_and_labels():
 
 def test_long_bar_labels_shortened_with_full_title():
     svg = charts.bar([("smoke-agent (SMOKE-1-LONG-CASE)", 5)], "t")
-    assert "smoke-agent (SMOKE…" in svg and "<title>smoke-agent (SMOKE-1-LONG-CASE): 5</title>" in svg
+    assert "smoke-agent (SMOKE-1-LON…" in svg and "<title>smoke-agent (SMOKE-1-LONG-CASE): 5</title>" in svg
 
 
 def test_time_axis_labels_do_not_overlap():
@@ -121,3 +121,40 @@ def test_context_reread_estimate_resets_between_sessions(parts, monkeypatch):
     t = metrics.summary(parts.db, case_id="C1")["tokens"]
     assert t["reread_total"] == 100_100
     assert t["context_cost_usd"] == pytest.approx(100_100 * 0.4 / 1_000_000)  # cache reads at 10% of input
+
+
+def test_time_buckets_fill_gaps_and_go_daily_for_long_ranges(parts, monkeypatch):
+    register_stub(monkeypatch)
+    seed(parts.repo, parts.db)
+    with parts.db.tx() as c:
+        c.execute("UPDATE query SET created_at='2026-12-31T13:05:00Z' WHERE id='Q-000005'")
+    s = metrics.summary(parts.db, case_id="C1")
+    assert [b["bucket"] for b in s["over_time"]] == ["2026-12-31T10", "2026-12-31T11", "2026-12-31T12", "2026-12-31T13"]
+    assert s["over_time"][1] == {"bucket": "2026-12-31T11"} and s["bucket"] == "hour"
+    with parts.db.tx() as c:
+        c.execute("UPDATE query SET created_at='2026-12-20T09:00:00Z' WHERE id='Q-000001'")
+    s = metrics.summary(parts.db, case_id="C1")
+    assert s["bucket"] == "day" and s["over_time"][0]["bucket"] == "2026-12-20" and len(s["over_time"]) == 12
+
+
+def test_duration_percentiles_and_cost_parts(parts, monkeypatch):
+    register_stub(monkeypatch)
+    seed(parts.repo, parts.db)
+    with parts.db.tx() as c:
+        for qid, ms in (("Q-000001", 100), ("Q-000002", 300), ("Q-000003", 2000)):
+            c.execute("UPDATE query SET duration_ms=? WHERE id=?", (ms, qid))
+    s = metrics.summary(parts.db, case_id="C1")
+    assert s["duration_ms"] == {"p50": 300, "p95": 2000, "count": 3}
+    metrics.record_usage(parts.db, "C1", None, "query", 1_000_000, model="claude-opus-5-5", out_tokens=100_000)
+    t = metrics.summary(parts.db, case_id="C1")["tokens"]
+    m = t["by_model"][0]
+    assert m["in_cost_usd"] == pytest.approx(4.0) and m["out_cost_usd"] == pytest.approx(2.0)
+    assert t["cumulative"][-1]["total_usd"] == pytest.approx(t["cost_with_context_usd"])
+
+
+def test_more_charts_render_accessibly():
+    svg = charts.stacked_bar([("splunk", {"succeeded": 3, "failed": 1})], ["succeeded", "failed"], "Outcome by platform")
+    assert "<title>splunk failed: 1</title>" in svg and "succeeded" in svg
+    line = charts.line([("2026-12-31T10", 0.5), ("2026-12-31T11", 1.25)], "Cumulative cost", money=True)
+    assert "$1.25" in line and "<title>" in line
+    assert "No data" in charts.line([], "x")
