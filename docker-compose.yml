@@ -4,7 +4,7 @@
 #
 # First run:
 #   docker compose run --rm switchboard init --key-file /run/secrets/master_key
-# (writes ./secrets/master.key; back it up and keep it out of git)
+# (writes ./secrets/master_key; back it up and keep it out of git)
 services:
   switchboard:
     build: .
