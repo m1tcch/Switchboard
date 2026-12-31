@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from .util import SwitchboardError
+
+log = logging.getLogger("switchboard")
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 
 
 @dataclass
@@ -18,6 +22,7 @@ class Settings:
     admin_port: int
     tls_cert: str | None
     tls_key: str | None
+    allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS
 
     def __post_init__(self):
         self.home = Path(self.home)
@@ -32,6 +37,8 @@ class Settings:
             admin_port=int(e("SWITCHBOARD_ADMIN_PORT", "8766")),
             tls_cert=e("SWITCHBOARD_TLS_CERT") or None,
             tls_key=e("SWITCHBOARD_TLS_KEY") or None,
+            allowed_hosts=LOOPBACK_HOSTS + tuple(h.strip() for h in e("SWITCHBOARD_ALLOWED_HOSTS", "").split(",")
+                                                 if h.strip()),
         )
 
     @property
@@ -47,6 +54,10 @@ class Settings:
             return False
 
     def check(self) -> None:
+        if not self.is_loopback() and not self.tls and os.environ.get("SWITCHBOARD_ALLOW_PLAINTEXT_IN_CONTAINER") == "1":
+            log.warning("Serving plaintext HTTP on %s because SWITCHBOARD_ALLOW_PLAINTEXT_IN_CONTAINER=1. Publish the "
+                        "ports on 127.0.0.1 only, or put TLS in front.", self.bind)
+            return
         if not self.is_loopback() and not self.tls:
             raise SwitchboardError(
                 f"Refusing to bind {self.bind} without TLS: set SWITCHBOARD_TLS_CERT and SWITCHBOARD_TLS_KEY.")

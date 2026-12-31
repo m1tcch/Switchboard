@@ -162,3 +162,8 @@ def test_settings_cost_model(client, state):
     r = client.post("/settings", data={"csrf": csrf, "policy": "{}", "cost_model": "nope",
                                        "model_prices": '{"m1": {"input_per_mtok": 1}}'})
     assert r.status_code == 400
+
+
+def test_foreign_host_header_refused_on_admin(state):
+    c = TestClient(build(state), base_url="http://evil.example.com", follow_redirects=False)
+    assert c.get("/login").status_code == 400

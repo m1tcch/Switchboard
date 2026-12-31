@@ -159,3 +159,10 @@ def test_query_tool_end_to_end_auto(server, state):
     assert data["status"] == "succeeded" and data["rows"][0]["q"] == "users"
     sdata = st.structured_content or json.loads(st.content[0].text)
     assert sdata["case"]["id"] == "CASE1"
+
+
+def test_foreign_host_header_refused_on_agent_port(server, state):
+    key = state.repo.create_agent_key("CASE1", "claude", "admin")
+    r = httpx.post(server, json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                   headers={"Authorization": f"Bearer {key}", "Host": "evil.example.com"})
+    assert r.status_code in (400, 421)
