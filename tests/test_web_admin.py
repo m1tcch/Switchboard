@@ -280,3 +280,17 @@ def test_key_created_with_model_puts_header_in_snippet(client, state):
     r = client.post("/cases/C1/keys", data={"csrf": csrf, "label": "laptop", "model": "claude-opus-5-5"})
     assert r.status_code == 200 and "X-Switchboard-Model" in r.text and "claude-opus-5-5" in r.text
     assert state.repo.list_agent_keys("C1")[0]["model"] == "claude-opus-5-5"
+
+
+def test_secops_connection_from_form_and_multiline_key_field(client, state):
+    csrf = login(client)
+    state.repo.create_case("C1", "t", "manual", "admin")
+    r = client.post("/cases/C1/connections", data={
+        "csrf": csrf, "name": "secops", "platform": "secops", "auth_secops": "service_account",
+        "cfg_secops_api": "chronicle", "cfg_secops_region": "eu", "cfg_secops_project_id": "proj",
+        "cfg_secops_instance_id": "0b1c-guid", "cfg_secops_api_version": "v1", "cfg_secops_endpoint": ""})
+    assert r.status_code == 303, r.text
+    c = state.repo.get_connection("C1", "secops")
+    assert c["config"]["project_id"] == "proj" and c["config"]["endpoint"] is None
+    page = client.get("/cases/C1/connections/secops").text
+    assert '<textarea id="service_account-key_json"' in page and "application_default_credentials.json" in page
