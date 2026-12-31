@@ -171,3 +171,19 @@ def test_approvals_inbox_across_cases(client, state):
     r = client.post("/cases/C1/approvals", data={"csrf": client.csrf, "action": "approve", "ids": q1,
                                                  "next": "https://evil.example.com/"})
     assert r.headers["location"] == "/cases/C1/approvals"  # only local redirects
+
+
+def test_dashboard_homepage_has_attention_cases_and_live_refresh(client, state):
+    state.engine.submit(state.agent, "c1", "users", "waiting one")
+    with state.db.tx() as c:
+        c.execute("INSERT INTO query(id, case_id, connection_id, agent_key_id, tool, query_text, options_json, purpose, "
+                  "status, error, created_at) VALUES('Q-000098','C1',?,?,'query','users','{}','who','failed',"
+                  "'interrupted by restart','2026-12-31T09:00:00Z')",
+                  (state.repo.get_connection("C1", "c1")["id"], state.agent["id"]))
+    page = client.get("/").text
+    assert 'id="live"' in page and "Needs attention" in page
+    assert 'href="/approvals"' in page and "Q-000098" in page  # rerunnable failure listed
+    assert "Cases" in page and 'href="/cases/C1"' in page
+    assert "success rate" in page and "?range=7d" in page
+    assert "Auto-update" in page
+    assert client.get("/?range=24h").status_code == 200 and client.get("/?range=bogus").status_code == 200
