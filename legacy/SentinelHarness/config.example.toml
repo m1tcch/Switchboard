@@ -1,0 +1,60 @@
+# Copy to config.toml and fill in. config.toml is git-ignored.
+#
+# One [tenants.<name>] block per customer / tenant. An investigation is bound to
+# exactly one tenant at `sentinel-harness init` time and that binding is logged.
+
+# ===========================================================================
+# Option A — NO app registration (use this in guest tenants / when you cannot
+# register an app). Leave client_id out: the harness signs you in through a
+# Microsoft first-party public client that already exists in the tenant, using
+# your standing SSO. Read-only is enforced by the HTTP allow-list + your Azure
+# RBAC (give yourself Microsoft Sentinel Reader / Log Analytics Reader only).
+# ===========================================================================
+[tenants.example]
+tenant_id = "00000000-0000-0000-0000-000000000000"
+
+# auth modes that need NO registration:
+#   azure_cli   - reuse your existing `az login` session (run `sentinel-harness login`,
+#                 which runs `az login --tenant <id>`); best for guest tenants.
+#   browser     - the harness opens your browser and signs you in through the
+#                 first-party client directly (no `az` needed).
+# auth modes that DO use your own registration (see Option B): browser/broker/device_code
+#   with client_id set.
+auth_mode = "azure_cli"
+
+# Optional: login hint so the browser picks your org account
+# login_hint = "you@yourorg.com"
+
+# ===========================================================================
+# Option B — your OWN app registration (tightest control; only if you CAN register).
+# Public client, redirect URI http://localhost (+ ms-appx-web://Microsoft.AAD.BrokerPlugin/<client_id>
+# for broker). Grant ONLY these delegated permissions, admin-consented:
+#   Microsoft Graph:    ThreatHunting.Read.All, SecurityIncident.Read.All,
+#                       SecurityAlert.Read.All, User.Read
+#   Log Analytics API:  Data.Read
+#   Azure Service Mgmt: user_impersonation   (bounded by your Azure RBAC)
+# Then set, instead of the above:
+#   auth_mode = "browser"   # or "broker" / "device_code"
+#   client_id = "<your app registration client id>"
+
+[tenants.example.workspaces.main]
+# Log Analytics workspace ID (the GUID on the workspace Overview blade, a.k.a. customerId)
+workspace_id = "00000000-0000-0000-0000-000000000000"
+# ARM coordinates of the Sentinel-enabled workspace (used for Sentinel incidents)
+subscription_id = "00000000-0000-0000-0000-000000000000"
+resource_group = "rg-sentinel"
+workspace_name = "law-sentinel"
+
+[policy]
+# Rows returned inline to Claude per query; full results are always kept as evidence.
+max_rows_returned = 100
+# Default lookback when a query does not supply a timespan (ISO 8601 duration).
+default_timespan = "P7D"
+# If true, every query must reference an APPROVED hypothesis (strict mode).
+# If false, untargeted scoping/triage queries are allowed but must state a purpose.
+require_approved_hypothesis_for_queries = false
+# Refuse to run if a Graph / Log Analytics token carries any scope outside the
+# read-only allow-list (detects an over-privileged app registration).
+strict_token_scopes = true
+# HTTP timeout per request, seconds.
+http_timeout = 180

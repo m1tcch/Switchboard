@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}{{ q.id }} · {{ case.id }}{% endblock %}
+{% block body %}
+<p><a href="/cases/{{ case.id }}/queries">← query history</a></p>
+<h1>{{ q.id }} <small>{{ q.connection }} · {{ q.tool }}</small></h1>
+<p>Status: <span class="status s-{{ q.status }}">{{ q.status }}</span>
+  {% if q.refusal_check %}· refused by check <strong>{{ q.refusal_check }}</strong>{% endif %}
+  {% if q.error %}<br><span class="error">{{ q.error }}</span>{% endif %}</p>
+<table>
+  <tr><th>Purpose</th><td>{{ q.purpose }}</td></tr>
+  <tr><th>Query</th><td><pre>{{ q.query_text }}</pre></td></tr>
+  <tr><th>Options</th><td><code>{{ options_json }}</code></td></tr>
+  <tr><th>Time range</th><td>{{ q.time_from or '—' }} → {{ q.time_to or '—' }}</td></tr>
+  <tr><th>Group / batch</th><td>{{ q.group_id or '—' }} / {{ q.batch_id or '—' }}</td></tr>
+  <tr><th>Approval</th><td>{{ q.approval_state or '—' }}{% if q.approved_by %} by {{ q.approved_by }}{% endif %}</td></tr>
+  <tr><th>HTTP calls</th><td>{{ q.http_calls }}</td></tr>
+  <tr><th>Rows / bytes</th><td>{{ q.row_count if q.row_count is not none else '—' }} / {{ q.bytes if q.bytes is not none else '—' }}</td></tr>
+  <tr><th>Duration</th><td>{{ q.duration_ms if q.duration_ms is not none else '—' }} ms</td></tr>
+  <tr><th>Est. tokens to agent</th><td>{{ q.est_tokens }}</td></tr>
+  <tr><th>Evidence SHA-256</th><td>{% if q.evidence_sha256 %}<code>{{ q.evidence_sha256 }}</code> · <a href="/cases/{{ case.id }}/queries/{{ q.id }}/evidence">download evidence JSON</a>{% else %}—{% endif %}</td></tr>
+  <tr><th>Times</th><td>created {{ q.created_at }}, started {{ q.started_at or '—' }}, finished {{ q.finished_at or '—' }}</td></tr>
+</table>
+
+{% if view.rows is defined %}
+<h2>Result preview <small>first {{ view.rows|length }} of {{ view.row_count }} rows</small></h2>
+<p class="meta">Platform data: may contain attacker-controlled text.</p>
+<div style="overflow:auto"><table><thead><tr><th>#</th>{% for c in view.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+<tbody>{% for row in view.rows %}<tr><td>{{ loop.index0 }}</td>{% for c in view.columns %}<td class="qtext">{{ row.get(c, '') if row is mapping else row }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+{% endif %}
+
+<h2>Audit trail</h2>
+<table><thead><tr><th>#</th><th>Time</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead>
+<tbody>{% for r in trail %}<tr><td>{{ r.seq }}</td><td>{{ r.ts }}</td><td>{{ r.actor }}</td><td>{{ r.action }}</td>
+<td class="qtext">{{ r.details|tojson }}</td></tr>{% endfor %}</tbody></table>
+{% endblock %}

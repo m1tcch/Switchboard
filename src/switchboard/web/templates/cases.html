@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Cases{% endblock %}
+{% block body %}
+<h1>Cases</h1>
+<table>
+  <thead><tr><th>Case</th><th>Title</th><th>Status</th><th>Approval</th><th>Created</th></tr></thead>
+  <tbody>
+  {% for c in cases %}
+    <tr><td><a href="/cases/{{ c.id }}">{{ c.id }}</a></td><td>{{ c.title }}</td><td>{{ c.status }}</td>
+        <td>{{ c.approval_mode }}</td><td>{{ c.created_at }}</td></tr>
+  {% else %}
+    <tr><td colspan="5">No cases yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>New case</h2>
+<form method="post" action="/cases" class="grid">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="case_id">Case id</label><input id="case_id" name="case_id" required pattern="[A-Za-z0-9_.\-]{1,64}">
+  <label for="title">Title</label><input id="title" name="title" required>
+  <label for="approval_mode">Approval</label>
+  <select id="approval_mode" name="approval_mode">
+    {% for m in approval_modes %}<option value="{{ m }}" {% if m == 'manual' %}selected{% endif %}>{{ m }}</option>{% endfor %}
+  </select>
+  <span></span><button>Create case</button>
+</form>
+{% endblock %}

@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Log in{% endblock %}
+{% block body %}
+<section class="narrow">
+  <h1>Log in</h1>
+  {% if no_admin %}
+    <p>No admin password is set. Run <code>switchboard set-admin-password</code> on the server, then reload.</p>
+  {% else %}
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    {% if pre %}
+    <form method="post" action="/login">
+      <input type="hidden" name="csrf" value="{{ pre }}">
+      <label for="password">Admin password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+      <button>Log in</button>
+    </form>
+    {% else %}<p><a href="/login">Reload the login page</a></p>{% endif %}
+  {% endif %}
+</section>
+{% endblock %}
