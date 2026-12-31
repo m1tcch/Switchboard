@@ -29,7 +29,9 @@ _HTTP = re.compile(r"HTTP (\d{3})")
 def error_kind(e: BaseException) -> str:
     """Why a query failed, decided from the exception when it happens (never from the text later):
     auth (sign-in expired), guard (a Switchboard check refused it), query (the platform rejected the query
-    itself) or transient (network, timeout, platform busy, restart)."""
+    itself), internal (Switchboard itself crashed) or transient (network, timeout, platform busy, restart)."""
+    if not isinstance(e, SwitchboardError):  # network and timeout errors arrive as SwitchboardError
+        return "internal"
     if isinstance(e, AuthRequired):
         return "auth"
     if isinstance(e, Refused):
@@ -73,6 +75,8 @@ def rerun_advice(row, conn: dict | None, rerun_as: list | None = None) -> tuple[
     if kind == "query":
         m = _HTTP.search(err)
         return False, f"the platform rejected the query itself{f' (HTTP {m.group(1)})' if m else ''}; the agent must fix it"
+    if kind == "internal":
+        return False, "Switchboard hit an internal error running it; rerunning would fail the same way"
     if kind == "checks":
         return False, "it failed in Switchboard's own checks before running; the agent must resubmit it"
     if not signed_in:
@@ -418,9 +422,16 @@ class Engine:
         return self.get(agent, qid)
 
     def recover_on_start(self) -> None:
-        rows = self.db.conn.execute("SELECT case_id, id FROM query WHERE status IN ('queued','running','checking')").fetchall()
-        for case_id, qid in rows:
-            self._fail(case_id, qid, "interrupted by restart")
+        """After a restart or upgrade: approved queries that never started run now; ones cut off mid-run fail
+        as transient, so the analyst can rerun them. Pending approvals simply stay pending."""
+        rows = self.db.conn.execute("SELECT case_id, id, status FROM query WHERE status IN ('queued','running','checking') "
+                                    "ORDER BY created_at").fetchall()
+        for case_id, qid, status in rows:
+            if status == "queued":
+                self._audit(case_id, "query.resumed", "system", {"query_id": qid, "reason": "restart"})
+                self._dispatch(case_id, qid)
+            else:
+                self._fail(case_id, qid, "interrupted by restart", error_kind="transient")
 
     # ------------------------------------------------------------------ results
     def get(self, agent: dict, qid: str, offset: int = 0, limit: int | None = None) -> dict:

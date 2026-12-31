@@ -398,3 +398,16 @@ def test_platform_busy_is_retried_before_failing(parts, monkeypatch):
     out = eng2.submit(agent2, "c1", "users", "who")
     assert out["status"] == "failed" and len(seen) == 3  # first try + 2 retries, then it gives up
     assert eng2._row("CASE2", out["query_id"])["error_kind"] == "transient"
+
+
+def test_an_internal_crash_is_not_offered_as_a_rerun(parts, monkeypatch):
+    from switchboard.engine import rerun_advice
+
+    def handler(request):
+        raise KeyError("index")  # a connector bug or an unexpected answer shape, not a network problem
+    eng, agent, _ = make(parts, monkeypatch, handler=handler)
+    out = eng.submit(agent, "c1", "users", "who")
+    row = eng._row("CASE1", out["query_id"])
+    assert row["status"] == "failed" and row["error_kind"] == "internal"
+    can, why = rerun_advice(row, parts.repo.get_connection("CASE1", "c1"))
+    assert not can and "internal" in why
