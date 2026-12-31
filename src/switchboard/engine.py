@@ -220,6 +220,8 @@ class Engine:
 
     # ------------------------------------------------------------------ approvals (admin only)
     def approve(self, case_id: str, query_ids: list[str], actor: str) -> None:
+        if self.repo.get_case(case_id)["status"] != "open":
+            raise SwitchboardError("This case is closed: its queries can no longer run.")
         for qid in query_ids:
             r = self._row(case_id, qid)
             if r["status"] != "pending_approval":

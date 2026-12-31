@@ -90,6 +90,8 @@ def test_guard_allows_reads(method, path, body):
     ("POST", "/_query", {"query": "DROP everything"}),
     ("GET", "/_security/../logs-x/_doc/1", None),
     ("POST", "/_snapshot/repo/snap/_restore", {}),
+    ("POST", "/logs-*/_search", {"aggs": {"all": {"global": {}, "aggs": {"n": {"value_count": {"field": "x"}}}}}}),
+    ("POST", "/logs-*/_search", {"aggs": {"h": {"terms": {"field": "host"}, "aggs": {"g": {"global": {}}}}}}),
 ])
 def test_guard_blocks_writes(method, path, body):
     with pytest.raises(guard.ReadOnlyViolation):

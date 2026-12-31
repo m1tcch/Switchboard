@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
@@ -191,14 +192,15 @@ class Web:
         if method not in cn.auth_methods:
             raise SwitchboardError(f"{conn['platform']} supports {cn.auth_methods}.")
         inputs = {f["name"]: form.get(f["name"]) or "" for f in cn.sign_in_fields(method)}
-        result = cn.sign_in(conn, method, inputs, self.s.gateway.client_for(conn))
+        # platform calls can take minutes; keep them off the event loop the agent port shares
+        result = await run_in_threadpool(cn.sign_in, conn, method, inputs, self.s.gateway.client_for(conn))
         if method != conn["auth_method"]:
             self.repo.update_connection(cid, name, ACTOR, auth_method=method)
         if "pending" in result:
             self._start_pending(conn, method, result["pending"])
         else:
             self.repo.put_credential(conn["id"], method, result, ACTOR)
-            self._probe(conn)
+            await run_in_threadpool(self._probe, conn)
         return RedirectResponse(f"/cases/{cid}/connections/{name}", 303)
 
     def _start_pending(self, conn: dict, method: str, pending: dict) -> None:
@@ -228,7 +230,7 @@ class Web:
 
     async def probe(self, request: Request, form) -> Response:
         cid, name = request.path_params["cid"], request.path_params["name"]
-        self._probe(self.repo.get_connection(cid, name))
+        await run_in_threadpool(self._probe, self.repo.get_connection(cid, name))
         return RedirectResponse(f"/cases/{cid}/connections/{name}", 303)
 
     # ------------------------------------------------------------------ agent keys

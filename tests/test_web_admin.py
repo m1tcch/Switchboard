@@ -194,3 +194,25 @@ def test_failed_credential_check_shown_plainly(client, state):
                                       "error": "Network error contacting c1: ConnectError"})
     html = client.get("/cases/C1/connections/c1").text
     assert 'role="alert"' in html and "credential check failed: Network error contacting c1" in html
+
+
+def test_platform_calls_run_off_the_event_loop(client, state, monkeypatch):
+    import asyncio
+    from switchboard import connectors
+    stub = connectors.get("stub")
+    seen = []
+
+    def where(fn):
+        def wrapped(*a, **k):
+            try:
+                asyncio.get_running_loop()
+                seen.append((fn.__name__, "event loop"))
+            except RuntimeError:
+                seen.append((fn.__name__, "worker"))
+            return fn(*a, **k)
+        wrapped.__name__ = fn.__name__
+        return wrapped
+    monkeypatch.setattr(stub, "sign_in", where(stub.sign_in))
+    monkeypatch.setattr(stub, "probe", where(stub.probe))
+    test_create_case_connection_and_credential(client, state)
+    assert seen and all(w == "worker" for _, w in seen), seen

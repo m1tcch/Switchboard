@@ -239,3 +239,13 @@ def test_unexpected_check_error_marks_query_failed(parts, monkeypatch):
     q = eng.get(agent, out["query_id"])
     assert q["status"] == "failed" and "index must be a string" in q["error"]
     assert "query.failed" in actions(parts)
+
+
+def test_closed_case_pending_query_cannot_be_approved(parts, monkeypatch):
+    eng, agent, calls = make(parts, monkeypatch, mode="manual")
+    out = eng.submit(agent, "c1", "users", "p")
+    parts.repo.close_case("CASE1", "admin")
+    from switchboard.util import SwitchboardError
+    with pytest.raises(SwitchboardError):
+        eng.approve("CASE1", [out["query_id"]], "admin")
+    assert calls == []
