@@ -158,7 +158,9 @@ class Views:
         ids = [i for i in form.getlist("ids") if i]
         note = (form.get("note") or "").strip()
         if action == "approve_all":
-            ids = [q["id"] for q in self.s.engine.pending(cid)]
+            # only the queries that were on the page: an agent may have queued more since it was drawn
+            shown = set(form.getlist("ids"))
+            ids = [q["id"] for q in self.s.engine.pending(cid) if q["id"] in shown]
             if ids:
                 self.s.engine.approve(cid, ids, ACTOR)
         elif action in ("approve", "reject"):

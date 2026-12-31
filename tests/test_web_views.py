@@ -163,7 +163,8 @@ def test_approvals_inbox_across_cases(client, state):
     page = client.get("/approvals").text
     assert "who in C1" in page and "which hosts in C2" in page
     assert re.search(r'href="/approvals"[^>]*>Approvals <span class="badge">2</span>', client.get("/cases").text)
-    r = client.post("/cases/C2/approvals", data={"csrf": client.csrf, "action": "approve_all", "next": "/approvals"})
+    r = client.post("/cases/C2/approvals", data={"csrf": client.csrf, "action": "approve_all", "ids": [q2],
+                                                 "next": "/approvals"})
     assert r.status_code == 303 and r.headers["location"] == "/approvals"
     state.engine.wait("C2", q2, 5)
     assert state.engine.query_view("C2", q2)["status"] == "succeeded"
@@ -194,3 +195,16 @@ def test_query_history_page_renders_once_with_filters(client, state):
     page = client.get("/cases/C1/queries").text
     assert page.count("<h1>Query history</h1>") == 1 and page.count("one query") == 1
     assert 'class="filters"' in page and "<nav" in page and len(page) < 50_000
+
+
+def test_approve_all_only_approves_what_was_shown(client, state):
+    q1 = state.engine.submit(state.agent, "c1", "users", "shown")["query_id"]
+    page = client.get("/approvals").text
+    assert f'name="ids" value="{q1}"' in page
+    q2 = state.engine.submit(state.agent, "c1", "hosts", "queued after the page was drawn")["query_id"]
+    r = client.post("/cases/C1/approvals", data={"csrf": client.csrf, "action": "approve_all", "ids": [q1],
+                                                 "next": "/approvals"})
+    assert r.status_code == 303
+    state.engine.wait("C1", q1, 5)
+    assert state.engine.query_view("C1", q1)["status"] == "succeeded"
+    assert state.engine.query_view("C1", q2)["status"] == "pending_approval"

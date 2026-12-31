@@ -310,3 +310,19 @@ def test_rerun_after_sign_in_only_once_connection_is_ok(parts, monkeypatch):
     parts.repo.put_credential(conn["id"], "api_key", {"api_key": "T2"}, "admin")
     can, _ = rerun_advice(eng._row("CASE1", out["query_id"]), parts.repo.get_connection("CASE1", "c1"))
     assert can
+
+
+def test_rerun_keeps_requested_window_when_first_run_never_resolved_it(parts, monkeypatch):
+    from datetime import datetime
+    eng, agent, _ = make(parts, monkeypatch)
+    conn = parts.repo.get_connection("CASE1", "c1")
+    with parts.db.tx() as c:
+        c.execute("UPDATE connection SET status='needs_reauth' WHERE id=?", (conn["id"],))
+    out = eng.submit(agent, "c1", "users", "who", "-20d")
+    assert out["status"] == "refused" and out["check"] == "connection"
+    parts.repo.put_credential(conn["id"], "api_key", {"api_key": "T2"}, "admin")
+    new = eng.rerun("CASE1", out["query_id"], "admin")
+    eng.wait("CASE1", new, 5)
+    a, b = eng.query_view("CASE1", new)["time_range"]
+    span = datetime.fromisoformat(b.replace("Z", "+00:00")) - datetime.fromisoformat(a.replace("Z", "+00:00"))
+    assert span.days == 20  # the agent's -20d, not the 24h default
