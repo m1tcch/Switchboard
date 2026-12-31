@@ -1,2 +1,192 @@
-# Switchboard
-AI interface/MCP for security tooling to enabled accelerated agent investigations
+<p align="center">
+  <img src="assets/logo.svg" alt="Switchboard logo" width="112">
+</p>
+
+<h1 align="center">Switchboard</h1>
+
+<p align="center">
+  <b>Let AI investigate your SIEM and EDR without handing it the keys.</b><br>
+  Switchboard sits between an AI agent and the platforms of an incident response case. It holds the credentials, blocks every write,<br>
+  enforces time and rate limits, asks you before queries run, and keeps a tamper-evident record of everything the agent did.
+</p>
+
+<p align="center">
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/python-3.11%2B-3776ab.svg" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/agent%20access-MCP%20%2B%20web%20API-7057ff.svg" alt="Agent access: MCP and web API">
+  <img src="https://img.shields.io/badge/status-alpha-orange.svg" alt="Status: alpha">
+  <a href="https://github.com/m1tcch/Switchboard/stargazers"><img src="https://img.shields.io/github/stars/m1tcch/Switchboard?style=social" alt="GitHub stars"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#platforms">Platforms</a> ·
+  <a href="#security-model">Security model</a> ·
+  <a href="#roadmap">Roadmap</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/dashboard.jpg" alt="Switchboard dashboard: 7 queries for case IR-2026-042, 3 succeeded, 2 refused by Switchboard, 2 waiting for approval, with charts of queries over time, by platform, rows by connection and estimated agent tokens" width="900">
+</p>
+
+<p align="center"><sub>The case in the screenshots is made up, and so is its data.</sub></p>
+
+## Why Switchboard?
+
+- **The agent never sees a credential.** API keys, passwords, session cookies and OAuth tokens live in Switchboard's encrypted store. You enter them in the admin UI, and they are never shown back, not even to you.
+- **Read-only, even when the account isn't.** Customers can't always give you a read-only role. Switchboard enforces it anyway: an allow-list of read API calls per platform, plus query checks such as the KQL control-command guard and the Elastic write-API guard. It also tells you when a credential *could* write.
+- **You stay in control of the customer's platform.** Every search needs a time range and has a maximum span. Concurrency and rate limits protect production clusters, metered log tiers and API quotas shared with other integrations. Approve each query, approve batches, or let it run on auto.
+- **Every claim is backed by evidence.** Each result is stored with a SHA-256 hash. When the agent records a finding, Switchboard checks every cited value against the stored rows before accepting it.
+- **Everything is logged.** Each case has its own HMAC hash-chained audit log covering who asked, why, what was sent, what came back, and who approved it. `switchboard verify` detects tampering.
+- **Fits the way you investigate.** The agent groups its work under hypotheses, phases or systems ("Initial access", "FS02", "CVE abuse"). You review it as a collapsible tree.
+- **Works where MCP is blocked.** Agents connect over MCP or over a plain HTTPS/JSON web API with the same tools, checks and audit.
+- **Runs where you need it.** On your laptop on 127.0.0.1 by default, in a container, or on a central host with TLS.
+
+## Screenshots
+
+| Approvals | Investigation by group | Evidence and audit trail |
+|---|---|---|
+| <img src="assets/screenshots/approvals.jpg" alt="A batch of two queries waiting for approval, with purpose, time range and query text" width="300"> | <img src="assets/screenshots/groups.jpg" alt="Queries, findings and notes grouped under a phase, a hypothesis and a system" width="300"> | <img src="assets/screenshots/query-evidence.jpg" alt="Result rows of a query and the audit records for it" width="300"> |
+
+## Install
+
+You need Python 3.11 or newer.
+
+```sh
+git clone https://github.com/m1tcch/Switchboard
+cd Switchboard
+python -m venv .venv
+.venv/Scripts/pip install -e .[dev]        # Linux/macOS: .venv/bin/pip
+```
+
+### Or run it in a container
+
+```sh
+docker compose build
+docker compose run --rm switchboard init --key-file /run/secrets/master_key
+docker compose up -d
+```
+
+The master key is written to `./secrets/master_key`. Back it up and keep it out of git: without it, stored credentials can't be read. Compose publishes both ports on 127.0.0.1 only, which is why it may serve plain HTTP inside the container.
+
+## Quick start
+
+1. **Set it up:** `switchboard init` creates the data folder, a master key (in the OS keyring) and the admin password.
+2. **Start it:** `switchboard serve`. The admin UI is at http://127.0.0.1:8766, and agents connect to port 8765.
+3. **Create a case** and choose its approval mode:
+   - **manual**: you approve each query;
+   - **batch**: you approve the groups of queries the agent submits together;
+   - **auto**: queries run straight away, within the limits.
+4. **Add a connection**, for example Elastic with config `{"url": "https://kibana.example:5601", "mode": "kibana"}` and sign-in method `api_key`. Enter the credential on the connection page. Switchboard checks it and shows whether it could change data on the platform. Writes are blocked either way.
+5. **Create an agent key** on the case's *Agent keys* page. It is shown once, together with an `.mcp.json` snippet (also in [examples/mcp.json](examples/mcp.json)).
+6. **Point the agent at it:** set `SWITCHBOARD_AGENT_KEY`, add the snippet to the agent's `.mcp.json`, and give the agent [AGENT.md](AGENT.md) as its instructions.
+
+**No MCP allowed?** The same tools are available over HTTPS:
+
+```sh
+curl -s http://127.0.0.1:8765/api/v1 -H "Authorization: Bearer $SWITCHBOARD_AGENT_KEY"          # list tools
+curl -s http://127.0.0.1:8765/api/v1/status -H "Authorization: Bearer $SWITCHBOARD_AGENT_KEY" -d '{}'
+```
+
+## Features
+
+| Area | What you get |
+|---|---|
+| **Agent access** | MCP (streamable HTTP) at `/mcp` and a JSON web API at `/api/v1`, with 12 tools: `status`, `query`, `submit_batch`, `get_query`, `list_queries`, `describe`, `lookup`, `create_group`, `list_groups`, `move_query`, `record_finding`, `add_note`. One agent key per case |
+| **Sign-in methods** | API key, basic, session cookie, OAuth device code (sign in as yourself), OAuth client credentials. The method can differ per connection, because the access you're given won't always be the same |
+| **Read-only guard** | Per-platform allow-list of HTTP routes and methods, checked before any credential is attached. Query-language guards: KQL control commands and plugins, Elastic write APIs, scripts and ES\|QL commands |
+| **Query controls** | Agent-set time ranges (ISO 8601 or `-24h`/`-7d`), a default range and a maximum span, concurrency and rate limits per connection, costly-query detection (for example Sentinel Basic/Auxiliary tables). Each can be set globally, per case or per connection |
+| **Approvals** | Manual, batch or auto per case, overridable per connection. Approve or reject single queries or whole batches, with notes |
+| **Evidence & findings** | Every result stored as content-addressed JSON with SHA-256. Findings must cite query, row and exact values, checked on submission. You confirm or reject each finding |
+| **Audit** | Per-case and server HMAC hash chains. Every tool call, HTTP request, refusal, approval and sign-in is recorded. `switchboard verify` checks them |
+| **Investigation tree** | Nested groups (hypothesis, phase, system, topic) holding queries, findings and notes. Rename, move, merge, and set hypothesis status |
+| **Dashboards** | Queries by platform and connection, volume, success/failure/refusal over time, top refusals and errors, and estimated agent tokens and cost per agent key, with a table view and live activity feed |
+| **Caller identity** | Configurable User-Agent (Chrome by default), client hints and extra headers per connection |
+| **Export** | Per-case zip: audit log, evidence files, queries CSV, findings, notes, groups, and the audit head hash |
+
+## Platforms
+
+| Platform | Status | Sign-in methods |
+|---|---|---|
+| Elastic / Kibana | ✅ built | API key, basic, session cookie (Kibana `sid`) |
+| Microsoft Sentinel / Log Analytics / Defender XDR | ✅ built | OAuth device code, OAuth client credentials |
+| Splunk | 🛠 next | token, basic, session, browser login |
+| CrowdStrike Falcon | 🛠 next | OAuth client, browser login |
+| SentinelOne | 🛠 next | API token, browser login |
+| Google SecOps | 📋 planned | service account, OAuth |
+| Velociraptor | 📋 planned | client certificate |
+
+> ⚠️ No connector has been run against a real platform yet, because no test instances were available. Everything is tested against simulated APIs built from vendor documentation. Expect fixes on first contact, especially for session-cookie sign-in.
+
+## Security model
+
+- **Two listeners.** The agent port (8765) accepts only agent keys. The admin port (8766) accepts only the admin session. An agent key never opens the admin UI, and credentials are never sent to the agent.
+- **Loopback by default.** Any other bind address requires TLS. Host headers other than loopback are refused unless listed in `SWITCHBOARD_ALLOWED_HOSTS`, which protects against DNS rebinding.
+- **Results are untrusted data.** Logs contain attacker-written text. Results are marked as such for the agent and are never rendered as HTML.
+- **Know the limits.** If the agent has a shell on the machine running Switchboard, as the same OS user, it can read Switchboard's files. Run Switchboard in a container or as a separate user. Customer data still reaches the model provider, so the engagement contract must cover that.
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SWITCHBOARD_HOME` | `data` | Data folder (database, audit logs, evidence) |
+| `SWITCHBOARD_BIND` | `127.0.0.1` | Listen address for both ports |
+| `SWITCHBOARD_MCP_PORT` / `SWITCHBOARD_ADMIN_PORT` | `8765` / `8766` | Ports |
+| `SWITCHBOARD_TLS_CERT` / `SWITCHBOARD_TLS_KEY` | none | TLS; required off loopback |
+| `SWITCHBOARD_ALLOWED_HOSTS` | loopback only | Extra Host header values to accept (central hosting) |
+| `SWITCHBOARD_MASTER_KEY` / `SWITCHBOARD_MASTER_KEY_FILE` | OS keyring | Master key source |
+| `SWITCHBOARD_ALLOW_PLAINTEXT_IN_CONTAINER` | off | Allow plain HTTP off loopback (containers with ports bound to 127.0.0.1) |
+
+Time policy defaults: a 24 h range when the agent sets none, 30 days maximum, 2 concurrent queries and 30 queries a minute per connection. You can change them in Settings, per case, or per connection. Rows and result size are not capped.
+
+**Commands:** `switchboard init [--key-file PATH]` · `serve [--check-only]` · `set-admin-password` · `verify [--case ID]` (exit code 2 if tampered) · `create-agent-key --case ID --label NAME`
+
+## Roadmap
+
+- **Next:** Splunk, CrowdStrike and SentinelOne connectors, and a browser login helper for sites where you sign in as a regular user (SSO, MFA).
+- **Then:** Google SecOps and Velociraptor.
+- **Later:**
+  - named analyst accounts and SSO for Switchboard itself;
+  - per-case isolation on a shared server;
+  - relaying platform traffic through the analyst's own browser;
+  - human-driven EDR collection actions.
+
+The full design is in [docs/superpowers/specs/2026-12-31-switchboard-design.md](docs/superpowers/specs/2026-12-31-switchboard-design.md).
+
+## Project status
+
+Alpha. 200+ tests, and a local smoke test of the whole flow:
+
+- the UI, a credential check against an unreachable host, an agent key used over both MCP and the web API;
+- approve, run and audit, plus a refused write attempt;
+- the dashboards.
+
+Not yet tested: the Docker image, TLS serving, the Sentinel device-code sign-in against Microsoft, and any real Elastic or Sentinel tenant.
+
+`legacy/` holds the two earlier single-platform harnesses (Sentinel, Elastic) that the connectors were ported from.
+
+## Contributing
+
+Issues and pull requests are welcome. Before opening a PR:
+
+```sh
+.venv/Scripts/python.exe -m pytest -q
+```
+
+A new platform is one connector module in `src/switchboard/connectors/`. It defines:
+
+- its sign-in methods;
+- an allow-list of read-only routes;
+- query checks;
+- a credential probe;
+- a query runner.
+
+It also comes with tests against a simulated API. Changes to an allow-list or query guard need a test showing what they let through and what they refuse.
+
+## License
+
+[MIT](LICENSE)
