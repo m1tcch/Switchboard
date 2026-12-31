@@ -1,0 +1,154 @@
+import re
+
+import pytest
+from starlette.testclient import TestClient
+
+from fakes import mock_platform, register_stub
+from switchboard.app_state import AppState
+from switchboard.web import auth as webauth
+from switchboard.web.app import build
+
+PW = "correct horse battery staple"
+
+
+@pytest.fixture
+def state(home, monkeypatch):
+    register_stub(monkeypatch)
+    transport, calls = mock_platform()
+    st = AppState.open(home, master_key=b"m" * 32, transport=transport, wait_seconds=5)
+    webauth.set_admin_password(st, PW)
+    return st
+
+
+@pytest.fixture
+def client(state):
+    return TestClient(build(state), base_url="http://127.0.0.1:8766", follow_redirects=False)
+
+
+def csrf_of(html: str) -> str:
+    return re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+
+
+def login(client):
+    page = client.get("/login")
+    r = client.post("/login", data={"password": PW, "csrf": csrf_of(page.text)})
+    assert r.status_code == 303, r.text
+    return csrf_of(client.get("/cases").text)
+
+
+def test_redirects_to_login(client):
+    r = client.get("/cases")
+    assert r.status_code == 303 and r.headers["location"] == "/login"
+
+
+def test_wrong_password(client):
+    page = client.get("/login")
+    r = client.post("/login", data={"password": "nope", "csrf": csrf_of(page.text)})
+    assert r.status_code == 401 and "sb_admin" not in r.cookies
+
+
+def test_session_cookie_flags(client):
+    page = client.get("/login")
+    r = client.post("/login", data={"password": PW, "csrf": csrf_of(page.text)})
+    cookie = r.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=strict" in cookie
+
+
+def test_csrf_required(client):
+    login(client)
+    r = client.post("/cases", data={"case_id": "C1", "title": "t", "approval_mode": "auto"})
+    assert r.status_code == 403
+    r = client.post("/cases", data={"case_id": "C1", "title": "t", "approval_mode": "auto", "csrf": "forged"})
+    assert r.status_code == 403
+
+
+def test_agent_key_rejected_on_admin(client, state):
+    state.repo.create_case("C1", "t", "auto", "admin")
+    key = state.repo.create_agent_key("C1", "claude", "admin")
+    r = client.get("/cases", headers={"Authorization": f"Bearer {key}"})
+    assert r.status_code == 303 and r.headers["location"] == "/login"
+
+
+def test_create_case_connection_and_credential(client, state):
+    csrf = login(client)
+    r = client.post("/cases", data={"case_id": "C1", "title": "Ransomware", "approval_mode": "manual", "csrf": csrf})
+    assert r.status_code == 303
+    r = client.post("/cases/C1/connections", data={"name": "c1", "platform": "stub", "auth_method": "api_key",
+                                                   "config": '{"url": "https://api.test"}', "csrf": csrf})
+    assert r.status_code == 303, r.text
+    r = client.post("/cases/C1/connections/c1/credential", data={"method": "api_key", "api_key": "S3CRET",
+                                                                 "csrf": csrf})
+    assert r.status_code == 303, r.text
+    conn = state.repo.get_connection("C1", "c1")
+    assert conn["status"] == "ok" and conn["probe"]["identity"] == "stub-user"
+
+
+def test_credential_never_rendered(client, state):
+    test_create_case_connection_and_credential(client, state)
+    for path in ("/cases", "/cases/C1", "/cases/C1/connections/c1", "/cases/C1/keys", "/settings"):
+        r = client.get(path)
+        assert r.status_code == 200, path
+        assert "S3CRET" not in r.text, path
+
+
+def test_update_connection_caller_identity(client, state):
+    test_create_case_connection_and_credential(client, state)
+    csrf = csrf_of(client.get("/cases/C1/connections/c1").text)
+    r = client.post("/cases/C1/connections/c1", data={"config": '{"url": "https://api.test"}',
+                                                      "user_agent": "IR-Team/1.0", "extra_headers": "{}",
+                                                      "policy": '{"max_range_days": 7}', "approval_mode": "auto",
+                                                      "csrf": csrf})
+    assert r.status_code == 303, r.text
+    c = state.repo.get_connection("C1", "c1")
+    assert c["caller"]["user_agent"] == "IR-Team/1.0" and c["policy"] == {"max_range_days": 7}
+    assert c["approval_mode"] == "auto"
+
+
+def test_bad_input_shows_error_not_500(client, state):
+    test_create_case_connection_and_credential(client, state)
+    csrf = csrf_of(client.get("/cases/C1/connections/c1").text)
+    r = client.post("/cases/C1/connections/c1", data={"config": "{not json", "user_agent": "", "extra_headers": "{}",
+                                                      "policy": "{}", "approval_mode": "", "csrf": csrf})
+    assert r.status_code == 400 and "JSON" in r.text
+
+
+def test_key_shown_once(client, state):
+    csrf = login(client)
+    client.post("/cases", data={"case_id": "C1", "title": "t", "approval_mode": "auto", "csrf": csrf})
+    r = client.post("/cases/C1/keys", data={"label": "claude", "csrf": csrf})
+    assert r.status_code == 200
+    key = re.search(r"sbk_[A-Za-z0-9_\-]+", r.text).group(0)
+    assert state.repo.resolve_agent_key(key)["case_id"] == "C1"
+    assert "Authorization" in r.text and "8765/mcp" in r.text
+    assert key not in client.get("/cases/C1/keys").text
+
+
+def test_revoke_key(client, state):
+    csrf = login(client)
+    client.post("/cases", data={"case_id": "C1", "title": "t", "approval_mode": "auto", "csrf": csrf})
+    key = state.repo.create_agent_key("C1", "x", "admin")
+    kid = state.repo.resolve_agent_key(key)["id"]
+    r = client.post(f"/cases/C1/keys/{kid}/revoke", data={"csrf": csrf})
+    assert r.status_code == 303 and state.repo.resolve_agent_key(key) is None
+
+
+def test_login_rate_limited(client):
+    page = client.get("/login")
+    tok = csrf_of(page.text)
+    for _ in range(5):
+        client.post("/login", data={"password": "wrong", "csrf": tok})
+    r = client.post("/login", data={"password": PW, "csrf": tok})
+    assert r.status_code == 429
+
+
+def test_logout(client):
+    csrf = login(client)
+    client.post("/logout", data={"csrf": csrf})
+    assert client.get("/cases").status_code == 303
+
+
+def test_password_rules(state):
+    from switchboard.util import SwitchboardError
+    with pytest.raises(SwitchboardError):
+        webauth.set_admin_password(state, "short")
+    assert webauth.check_admin_password(state, PW) and not webauth.check_admin_password(state, PW + "x")

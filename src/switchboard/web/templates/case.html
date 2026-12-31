@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}{{ case.id }}{% endblock %}
+{% block body %}
+<h1>{{ case.id }} <small>{{ case.title }}</small></h1>
+<p class="meta">Status: <strong>{{ case.status }}</strong> · Approval: <strong>{{ case.approval_mode }}</strong>
+  {% if pending %}· <a href="/cases/{{ case.id }}/approvals" class="badge">{{ pending }} waiting for approval</a>{% endif %}</p>
+<p class="tabs">
+  <a href="/cases/{{ case.id }}/approvals">Approvals</a>
+  <a href="/cases/{{ case.id }}/history">Query history</a>
+  <a href="/cases/{{ case.id }}/findings">Findings</a>
+  <a href="/cases/{{ case.id }}/keys">Agent keys ({{ keys|selectattr('revoked_at', 'none')|list|length }} active)</a>
+  <a href="/?case={{ case.id }}">Dashboard</a>
+  <a href="/cases/{{ case.id }}/export">Export</a>
+</p>
+
+<h2>Connections</h2>
+<table>
+  <thead><tr><th>Name</th><th>Platform</th><th>Sign-in</th><th>Status</th><th>Write-capable credential</th></tr></thead>
+  <tbody>
+  {% for c in connections %}
+    <tr><td><a href="/cases/{{ case.id }}/connections/{{ c.name }}">{{ c.name }}</a></td><td>{{ c.platform }}</td>
+        <td>{{ c.auth_method }}</td>
+        <td><span class="status s-{{ c.status }}">{{ c.status }}</span> {{ c.status_detail or '' }}</td>
+        <td>{% if c.probe %}{{ {True: 'yes', False: 'no', None: 'unknown'}[c.probe.write_capable] }}{% else %}not checked{% endif %}</td></tr>
+  {% else %}
+    <tr><td colspan="5">No connections yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h3>Add connection</h3>
+<form method="post" action="/cases/{{ case.id }}/connections" class="grid">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="name">Name</label><input id="name" name="name" required>
+  <label for="platform">Platform</label>
+  <select id="platform" name="platform">{% for p in platforms %}<option>{{ p }}</option>{% endfor %}</select>
+  <label for="auth_method">Sign-in method</label><input id="auth_method" name="auth_method" required
+    placeholder="e.g. api_key, basic, session_cookie, oauth_device, oauth_client">
+  <label for="config">Config (JSON)</label>
+  <textarea id="config" name="config" rows="5" placeholder='{"url": "https://kibana.example.com:5601", "mode": "kibana"}'></textarea>
+  <span></span><button>Add connection</button>
+</form>
+
+{% if case.status == 'open' %}
+<h2>Case settings</h2>
+<form method="post" action="/cases/{{ case.id }}/settings" class="grid">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="t2">Title</label><input id="t2" name="title" value="{{ case.title }}">
+  <label for="am2">Approval</label>
+  <select id="am2" name="approval_mode">
+    {% for m in approval_modes %}<option {% if m == case.approval_mode %}selected{% endif %}>{{ m }}</option>{% endfor %}
+  </select>
+  <label for="pol">Time policy override (JSON)</label>
+  <textarea id="pol" name="policy" rows="4">{{ policy_json }}</textarea>
+  <span></span><button>Save</button>
+</form>
+<form method="post" action="/cases/{{ case.id }}/close" onsubmit="return confirm('Close this case? Agents can no longer query it.')">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Close case</button>
+</form>
+{% endif %}
+{% endblock %}

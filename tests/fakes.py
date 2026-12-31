@@ -40,6 +40,18 @@ class StubConnector(Connector):
     def auth(self, cred, connection, resource=None):
         return AuthMaterial(headers={"Authorization": f"Bearer {cred['api_key']}"}, cookies={})
 
+    def sign_in_fields(self, method):
+        return [{"name": "api_key", "label": "API key", "secret": True}]
+
+    def sign_in(self, connection, method, inputs, http):
+        if not inputs.get("api_key"):
+            raise SwitchboardError("API key required")
+        return {"api_key": inputs["api_key"]}
+
+    def probe(self, ctx):
+        ctx.http("GET", "https://api.test/v1/items")
+        return {"write_capable": False, "identity": "stub-user", "detail": {}}
+
     def run_query(self, ctx, query, tr, options):
         r = ctx.http("POST", "https://api.test/v1/search",
                      json={"q": query, "from": tr.iso()[0] if tr else None, "to": tr.iso()[1] if tr else None})

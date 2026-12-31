@@ -1,0 +1,311 @@
+"""Admin listener: cases, connections, write-only credentials, agent keys, settings.
+
+Only the admin session cookie authenticates here; an agent key (Bearer header) is ignored. Every POST
+carries a CSRF token. Secrets are accepted in forms and never rendered back.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+from typing import Any
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import RedirectResponse, Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+from starlette.templating import Jinja2Templates
+
+from .. import connectors
+from ..cases import APPROVAL_MODES
+from ..util import NotFound, SwitchboardError
+from . import auth
+
+HERE = Path(__file__).parent
+ACTOR = "admin"
+
+
+class Web:
+    def __init__(self, state):
+        self.s = state
+        self.repo = state.repo
+        self.sessions = auth.Sessions()
+        self.templates = Jinja2Templates(directory=str(HERE / "templates"))
+        self.pending: dict[int, dict] = {}  # device-code sign-ins in progress, per connection id
+        self.secure = bool(state.settings.tls)
+
+    # ------------------------------------------------------------------ plumbing
+    def render(self, request: Request, name: str, ctx: dict | None = None, status: int = 200) -> Response:
+        sess = getattr(request.state, "session", None)
+        base = {"csrf": sess["csrf"] if sess else None, "platforms": sorted(connectors.REGISTRY) or [],
+                "approval_modes": APPROVAL_MODES}
+        return self.templates.TemplateResponse(request, name, {**base, **(ctx or {})}, status_code=status)
+
+    def error(self, request: Request, message: str, status: int = 400) -> Response:
+        return self.render(request, "error.html", {"message": message}, status)
+
+    def page(self, fn, post: bool = False):
+        """Require an admin session (and CSRF on POST); turn Switchboard errors into a 400 page."""
+        async def handler(request: Request) -> Response:
+            sess = self.sessions.get(request.cookies.get(auth.COOKIE))
+            if sess is None:
+                return RedirectResponse("/login", 303)
+            request.state.session = sess
+            form = None
+            if request.method == "POST":
+                form = await request.form()
+                if form.get("csrf") != sess["csrf"]:
+                    return self.error(request, "Missing or invalid CSRF token. Reload the page and try again.", 403)
+            try:
+                return await fn(request, form) if post or form is not None else await fn(request)
+            except NotFound as e:
+                return self.error(request, str(e), 404)
+            except SwitchboardError as e:
+                return self.error(request, str(e), 400)
+        return handler
+
+    @staticmethod
+    def jfield(form, key: str, label: str, default: Any = None) -> Any:
+        raw = (form.get(key) or "").strip()
+        if not raw:
+            return default
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as e:
+            raise SwitchboardError(f"{label} must be valid JSON ({e.msg} at position {e.pos}).") from None
+
+    # ------------------------------------------------------------------ login
+    async def login_page(self, request: Request) -> Response:
+        if not auth.admin_exists(self.s):
+            return self.render(request, "login.html", {"no_admin": True})
+        import secrets as pysecrets
+        pre = pysecrets.token_urlsafe(24)
+        resp = self.render(request, "login.html", {"pre": pre})
+        resp.set_cookie(auth.PRE_COOKIE, pre, httponly=True, samesite="strict", secure=self.secure, max_age=900)
+        return resp
+
+    async def login(self, request: Request) -> Response:
+        if self.sessions.limited():
+            return self.render(request, "login.html", {"error": "Too many failed attempts. Wait a minute."}, 429)
+        form = await request.form()
+        pre = request.cookies.get(auth.PRE_COOKIE)
+        if not pre or form.get("csrf") != pre:
+            return self.error(request, "Login form expired. Reload the page.", 403)
+        if not auth.check_admin_password(self.s, form.get("password") or ""):
+            self.sessions.failed()
+            self.repo.audit(None, "admin.login_failed", "anonymous", {"client": request.client.host if request.client else None})
+            return self.render(request, "login.html", {"error": "Wrong password.", "pre": pre}, 401)
+        token, _ = self.sessions.create()
+        self.repo.audit(None, "admin.login", ACTOR, {"client": request.client.host if request.client else None})
+        resp = RedirectResponse("/", 303)
+        resp.set_cookie(auth.COOKIE, token, httponly=True, samesite="strict", secure=self.secure,
+                        max_age=auth.SESSION_SECONDS)
+        resp.delete_cookie(auth.PRE_COOKIE)
+        return resp
+
+    async def logout(self, request: Request, form) -> Response:
+        self.sessions.drop(request.cookies.get(auth.COOKIE))
+        self.repo.audit(None, "admin.logout", ACTOR, {})
+        resp = RedirectResponse("/login", 303)
+        resp.delete_cookie(auth.COOKIE)
+        return resp
+
+    # ------------------------------------------------------------------ cases
+    async def cases(self, request: Request) -> Response:
+        return self.render(request, "cases.html", {"cases": self.repo.list_cases()})
+
+    async def create_case(self, request: Request, form) -> Response:
+        cid = (form.get("case_id") or "").strip()
+        self.repo.create_case(cid, (form.get("title") or "").strip(), form.get("approval_mode") or "manual", ACTOR)
+        return RedirectResponse(f"/cases/{cid}", 303)
+
+    async def case(self, request: Request) -> Response:
+        cid = request.path_params["cid"]
+        case = self.repo.get_case(cid)
+        return self.render(request, "case.html", {
+            "case": case, "connections": self.repo.list_connections(cid),
+            "pending": len(self.s.engine.pending(cid)), "keys": self.repo.list_agent_keys(cid),
+            "policy_json": json.dumps(case["policy"] or {}, indent=2)})
+
+    async def case_settings(self, request: Request, form) -> Response:
+        cid = request.path_params["cid"]
+        self.repo.update_case(cid, ACTOR, title=form.get("title"), approval_mode=form.get("approval_mode"),
+                              policy=self.jfield(form, "policy", "Policy", {}))
+        return RedirectResponse(f"/cases/{cid}", 303)
+
+    async def close_case(self, request: Request, form) -> Response:
+        cid = request.path_params["cid"]
+        self.repo.close_case(cid, ACTOR)
+        return RedirectResponse(f"/cases/{cid}", 303)
+
+    # ------------------------------------------------------------------ connections
+    async def create_connection(self, request: Request, form) -> Response:
+        cid = request.path_params["cid"]
+        name = (form.get("name") or "").strip()
+        self.repo.create_connection(cid, name, form.get("platform") or "", self.jfield(form, "config", "Config", {}),
+                                    form.get("auth_method") or "", ACTOR)
+        return RedirectResponse(f"/cases/{cid}/connections/{name}", 303)
+
+    async def connection(self, request: Request) -> Response:
+        cid, name = request.path_params["cid"], request.path_params["name"]
+        conn = self.repo.get_connection(cid, name)
+        cn = connectors.get(conn["platform"])
+        fields = {m: cn.sign_in_fields(m) for m in cn.auth_methods}
+        return self.render(request, "connection.html", {
+            "case": self.repo.get_case(cid), "conn": conn, "connector": cn, "fields": fields,
+            "config_json": json.dumps(conn["config"], indent=2),
+            "extra_headers_json": json.dumps(conn["caller"].get("extra_headers") or {}, indent=2),
+            "policy_json": json.dumps(conn["policy"] or {}, indent=2),
+            "probe_json": json.dumps(conn["probe"], indent=2, default=str) if conn["probe"] else None,
+            "pending": (self.pending.get(conn["id"]) or {}).get("public"),
+            "default_ua": __import__("switchboard.caller", fromlist=["DEFAULT_UA"]).DEFAULT_UA})
+
+    async def update_connection(self, request: Request, form) -> Response:
+        cid, name = request.path_params["cid"], request.path_params["name"]
+        caller: dict[str, Any] = {"extra_headers": self.jfield(form, "extra_headers", "Extra headers", {}),
+                                  "client_hints": form.get("client_hints", "on") == "on"}
+        if (form.get("user_agent") or "").strip():
+            caller["user_agent"] = form["user_agent"].strip()
+        mode = form.get("approval_mode") or None
+        self.repo.update_connection(cid, name, ACTOR, config=self.jfield(form, "config", "Config", {}), caller=caller,
+                                    policy=self.jfield(form, "policy", "Policy", {}), approval_mode=mode)
+        return RedirectResponse(f"/cases/{cid}/connections/{name}", 303)
+
+    def _probe(self, conn: dict) -> None:
+        cn = connectors.get(conn["platform"])
+        try:
+            probe = cn.probe(self.s.gateway.context(self.repo.get_connection_by_id(conn["id"]), actor=ACTOR))
+        except Exception as e:  # a failed probe is shown, never fatal
+            probe = {"write_capable": None, "identity": None, "error": str(e)[:500]}
+        self.repo.set_probe(conn["id"], probe)
+
+    async def credential(self, request: Request, form) -> Response:
+        cid, name = request.path_params["cid"], request.path_params["name"]
+        conn = self.repo.get_connection(cid, name)
+        cn = connectors.get(conn["platform"])
+        method = form.get("method") or conn["auth_method"]
+        if method not in cn.auth_methods:
+            raise SwitchboardError(f"{conn['platform']} supports {cn.auth_methods}.")
+        inputs = {f["name"]: form.get(f["name"]) or "" for f in cn.sign_in_fields(method)}
+        result = cn.sign_in(conn, method, inputs, self.s.gateway.client_for(conn))
+        if method != conn["auth_method"]:
+            self.repo.update_connection(cid, name, ACTOR, auth_method=method)
+        if "pending" in result:
+            self._start_pending(conn, method, result["pending"])
+        else:
+            self.repo.put_credential(conn["id"], method, result, ACTOR)
+            self._probe(conn)
+        return RedirectResponse(f"/cases/{cid}/connections/{name}", 303)
+
+    def _start_pending(self, conn: dict, method: str, pending: dict) -> None:
+        entry = {"public": {**pending.get("display", {}), "status": "waiting for you to sign in"}}
+        self.pending[conn["id"]] = entry
+        self.repo.audit(conn["case_id"], "credential.signin_started", ACTOR, {"connection": conn["name"], "method": method})
+        cn = connectors.get(conn["platform"])
+
+        def run():
+            try:
+                secret = cn.complete_sign_in(conn, pending, self.s.gateway.client_for(conn))
+                self.repo.put_credential(conn["id"], method, secret, ACTOR)
+                self._probe(conn)
+                entry["public"] = {"status": "signed in"}
+            except Exception as e:
+                entry["public"] = {"status": "sign-in failed", "error": str(e)[:500]}
+                self.repo.audit(conn["case_id"], "credential.signin_failed", ACTOR,
+                                {"connection": conn["name"], "error": str(e)[:500]})
+        threading.Thread(target=run, daemon=True, name=f"signin-{conn['id']}").start()
+
+    async def delete_credential(self, request: Request, form) -> Response:
+        cid, name = request.path_params["cid"], request.path_params["name"]
+        conn = self.repo.get_connection(cid, name)
+        self.repo.delete_credential(conn["id"], ACTOR)
+        self.pending.pop(conn["id"], None)
+        return RedirectResponse(f"/cases/{cid}/connections/{name}", 303)
+
+    async def probe(self, request: Request, form) -> Response:
+        cid, name = request.path_params["cid"], request.path_params["name"]
+        self._probe(self.repo.get_connection(cid, name))
+        return RedirectResponse(f"/cases/{cid}/connections/{name}", 303)
+
+    # ------------------------------------------------------------------ agent keys
+    async def keys(self, request: Request) -> Response:
+        cid = request.path_params["cid"]
+        return self.render(request, "keys.html", {"case": self.repo.get_case(cid), "keys": self.repo.list_agent_keys(cid)})
+
+    async def create_key(self, request: Request, form) -> Response:
+        cid = request.path_params["cid"]
+        label = (form.get("label") or "").strip() or "agent"
+        key = self.repo.create_agent_key(cid, label, ACTOR)
+        host = self.s.settings.bind if self.s.settings.bind not in ("0.0.0.0", "::") else "127.0.0.1"
+        scheme = "https" if self.s.settings.tls else "http"
+        snippet = json.dumps({"mcpServers": {"switchboard": {
+            "type": "http", "url": f"{scheme}://{host}:{self.s.settings.mcp_port}/mcp",
+            "headers": {"Authorization": "Bearer ${SWITCHBOARD_AGENT_KEY}"}}}}, indent=2)
+        return self.render(request, "keys.html", {"case": self.repo.get_case(cid), "keys": self.repo.list_agent_keys(cid),
+                                                  "new_key": key, "snippet": snippet})
+
+    async def revoke_key(self, request: Request, form) -> Response:
+        cid = request.path_params["cid"]
+        kid = int(request.path_params["kid"])
+        if not any(k["id"] == kid for k in self.repo.list_agent_keys(cid)):
+            raise NotFound("No such key in this case.")
+        self.repo.revoke_agent_key(kid, ACTOR)
+        return RedirectResponse(f"/cases/{cid}/keys", 303)
+
+    # ------------------------------------------------------------------ global settings
+    async def settings(self, request: Request) -> Response:
+        from ..metrics import DEFAULT_PRICES
+        return self.render(request, "settings.html", {
+            "policy_json": json.dumps(self.repo.get_setting("policy", {}), indent=2),
+            "effective": self.s.engine.policy_for({"policy": {}}, None).as_dict(),
+            "prices_json": json.dumps(self.repo.get_setting("model_prices", DEFAULT_PRICES), indent=2)})
+
+    async def save_settings(self, request: Request, form) -> Response:
+        from ..policy import Policy
+        policy = self.jfield(form, "policy", "Policy", {})
+        Policy.merge(policy)
+        prices = self.jfield(form, "model_prices", "Model prices", {})
+        if not isinstance(prices, dict) or not all(isinstance(v, dict) and isinstance(v.get("input_per_mtok"), (int, float))
+                                                   for v in prices.values()):
+            raise SwitchboardError('Model prices must look like {"model": {"input_per_mtok": 3.0}}.')
+        self.repo.set_setting("policy", policy, ACTOR)
+        self.repo.set_setting("model_prices", prices, ACTOR)
+        return RedirectResponse("/settings", 303)
+
+    def routes(self) -> list:
+        p = self.page
+        return [
+            Route("/login", self.login_page, methods=["GET"]),
+            Route("/login", self.login, methods=["POST"]),
+            Route("/logout", p(self.logout, True), methods=["POST"]),
+            Route("/cases", p(self.cases), methods=["GET"]),
+            Route("/cases", p(self.create_case, True), methods=["POST"]),
+            Route("/cases/{cid}", p(self.case), methods=["GET"]),
+            Route("/cases/{cid}/settings", p(self.case_settings, True), methods=["POST"]),
+            Route("/cases/{cid}/close", p(self.close_case, True), methods=["POST"]),
+            Route("/cases/{cid}/connections", p(self.create_connection, True), methods=["POST"]),
+            Route("/cases/{cid}/connections/{name}", p(self.connection), methods=["GET"]),
+            Route("/cases/{cid}/connections/{name}", p(self.update_connection, True), methods=["POST"]),
+            Route("/cases/{cid}/connections/{name}/credential", p(self.credential, True), methods=["POST"]),
+            Route("/cases/{cid}/connections/{name}/credential/delete", p(self.delete_credential, True), methods=["POST"]),
+            Route("/cases/{cid}/connections/{name}/probe", p(self.probe, True), methods=["POST"]),
+            Route("/cases/{cid}/keys", p(self.keys), methods=["GET"]),
+            Route("/cases/{cid}/keys", p(self.create_key, True), methods=["POST"]),
+            Route("/cases/{cid}/keys/{kid:int}/revoke", p(self.revoke_key, True), methods=["POST"]),
+            Route("/settings", p(self.settings), methods=["GET"]),
+            Route("/settings", p(self.save_settings, True), methods=["POST"]),
+            Mount("/static", StaticFiles(directory=str(HERE / "static")), name="static"),
+        ]
+
+
+def build(state) -> Starlette:
+    web = Web(state)
+    routes = web.routes()
+    try:
+        from .views import Views
+        routes = Views(web).routes() + routes
+    except ImportError:  # shortcut: dashboard views arrive in Task 12; remove this fallback then
+        routes.insert(0, Route("/", lambda r: RedirectResponse("/cases", 303)))
+    return Starlette(routes=routes)
