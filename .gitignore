@@ -1,0 +1,10 @@
+.venv/
+data/
+**/harness_data/
+**/investigations/
+**/.harness/
+config.toml
+__pycache__/
+.pytest_cache/
+*.egg-info/
+.superpowers/
