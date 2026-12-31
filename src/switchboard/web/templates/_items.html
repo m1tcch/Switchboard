@@ -1,0 +1,11 @@
+{% if node.queries %}<table><tbody>{% for q in node.queries %}
+<tr><td><a href="/cases/{{ case.id }}/queries/{{ q.id }}">{{ q.id }}</a></td><td><span class="status s-{{ q.status }}">{{ q.status }}</span></td>
+<td>{{ q.connection }}</td><td>{{ q.purpose }}</td><td class="qtext">{{ q.query_text[:200] }}</td>
+<td><form method="post" action="/cases/{{ case.id }}/queries/{{ q.id }}/move" class="inline">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <select name="group_id" aria-label="Move {{ q.id }} to group"><option value="">ungrouped</option>
+    {% for o in all_groups %}<option value="{{ o.id }}" {% if o.id == q.group_id %}selected{% endif %}>{{ o.id }} {{ o.name }}</option>{% endfor %}</select>
+  <button class="secondary">Move</button></form></td></tr>
+{% endfor %}</tbody></table>{% endif %}
+{% for f in node.findings %}<p>Finding <a href="/cases/{{ case.id }}/findings">{{ f.id }}</a> ({{ f.status }}): {{ f.statement }}</p>{% endfor %}
+{% for n in node.notes %}<p class="meta">Note {{ n.id }}: {{ n.text }}</p>{% endfor %}

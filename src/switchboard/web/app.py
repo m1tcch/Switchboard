@@ -260,7 +260,8 @@ class Web:
         return self.render(request, "settings.html", {
             "policy_json": json.dumps(self.repo.get_setting("policy", {}), indent=2),
             "effective": self.s.engine.policy_for({"policy": {}}, None).as_dict(),
-            "prices_json": json.dumps(self.repo.get_setting("model_prices", DEFAULT_PRICES), indent=2)})
+            "prices_json": json.dumps(self.repo.get_setting("model_prices", DEFAULT_PRICES), indent=2),
+            "cost_model": self.repo.get_setting("cost_model") or ""})
 
     async def save_settings(self, request: Request, form) -> Response:
         from ..policy import Policy
@@ -270,8 +271,12 @@ class Web:
         if not isinstance(prices, dict) or not all(isinstance(v, dict) and isinstance(v.get("input_per_mtok"), (int, float))
                                                    for v in prices.values()):
             raise SwitchboardError('Model prices must look like {"model": {"input_per_mtok": 3.0}}.')
+        model = (form.get("cost_model") or "").strip() or next(iter(prices), None)
+        if prices and model not in prices:
+            raise SwitchboardError(f"Cost model must be one of {sorted(prices)}.")
         self.repo.set_setting("policy", policy, ACTOR)
         self.repo.set_setting("model_prices", prices, ACTOR)
+        self.repo.set_setting("cost_model", model, ACTOR)
         return RedirectResponse("/settings", 303)
 
     def routes(self) -> list:
@@ -302,10 +307,5 @@ class Web:
 
 def build(state) -> Starlette:
     web = Web(state)
-    routes = web.routes()
-    try:
-        from .views import Views
-        routes = Views(web).routes() + routes
-    except ImportError:  # shortcut: dashboard views arrive in Task 12; remove this fallback then
-        routes.insert(0, Route("/", lambda r: RedirectResponse("/cases", 303)))
-    return Starlette(routes=routes)
+    from .views import Views
+    return Starlette(routes=Views(web).routes() + web.routes())

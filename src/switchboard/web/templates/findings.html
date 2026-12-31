@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Findings · {{ case.id }}{% endblock %}
+{% block body %}
+<p><a href="/cases/{{ case.id }}">← {{ case.id }}</a></p>
+<h1>Findings</h1>
+<p class="meta">Every cited value was checked against stored evidence when the finding was recorded. Confirm or reject each one.</p>
+{% for f in findings %}
+<section class="card">
+  <h2>{{ f.id }} <small>{{ f.status }}{% if f.reviewed_by %} by {{ f.reviewed_by }}{% endif %}{% if f.group_id %} · {{ f.group_id }} {{ groups.get(f.group_id, {}).get('name', '') }}{% endif %}</small></h2>
+  <p>{{ f.statement }}</p>
+  <table><thead><tr><th>Query</th><th>Row</th><th>Cited values</th><th>Evidence</th></tr></thead>
+  <tbody>{% for c in f.citations %}<tr><td><a href="/cases/{{ case.id }}/queries/{{ c.query_id }}">{{ c.query_id }}</a></td><td>{{ c.row }}</td>
+    <td class="qtext">{{ c.fields|tojson }}</td><td><code>{{ (c.evidence_sha256 or '')[:16] }}</code></td></tr>{% endfor %}</tbody></table>
+  {% if f.note %}<p class="meta">Review note: {{ f.note }}</p>{% endif %}
+  <form method="post" action="/cases/{{ case.id }}/findings/{{ f.id }}/review" class="inline">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input name="note" placeholder="note (optional)" style="width:18rem" aria-label="Review note">
+    <button name="decision" value="confirmed">Confirm</button>
+    <button name="decision" value="rejected" class="danger">Reject</button>
+  </form>
+</section>
+{% else %}<p>No findings yet.</p>{% endfor %}
+{% endblock %}

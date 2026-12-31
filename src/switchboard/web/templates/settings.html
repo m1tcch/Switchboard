@@ -9,6 +9,8 @@
   <span></span><p class="meta">Effective now: {{ effective }}. Keys: default_range_hours, max_range_days, concurrency, rate_per_min.</p>
   <label for="prices">Model prices for cost estimates (JSON, USD per million tokens)</label>
   <textarea id="prices" name="model_prices" rows="6">{{ prices_json }}</textarea>
+  <label for="cm">Price cost estimates at</label>
+  <input id="cm" name="cost_model" value="{{ cost_model }}" placeholder="first model in the table">
   <span></span><button>Save</button>
 </form>
 {% endblock %}

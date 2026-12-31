@@ -1,0 +1,136 @@
+import io
+import json
+import re
+import zipfile
+
+import pytest
+from starlette.testclient import TestClient
+
+from fakes import mock_platform, register_stub
+from switchboard.app_state import AppState
+from switchboard.web import auth as webauth
+from switchboard.web.app import build
+
+PW = "correct horse battery staple"
+
+
+@pytest.fixture
+def state(home, monkeypatch):
+    register_stub(monkeypatch)
+    transport, calls = mock_platform()
+    st = AppState.open(home, master_key=b"m" * 32, transport=transport, wait_seconds=5)
+    webauth.set_admin_password(st, PW)
+    st.repo.create_case("C1", "t", "manual", "admin")
+    c = st.repo.create_connection("C1", "c1", "stub", {"url": "https://api.test"}, "api_key", "admin")
+    st.repo.put_credential(c["id"], "api_key", {"api_key": "T"}, "admin")
+    st.agent = st.repo.resolve_agent_key(st.repo.create_agent_key("C1", "claude", "admin"))
+    return st
+
+
+@pytest.fixture
+def client(state):
+    c = TestClient(build(state), base_url="http://127.0.0.1:8766", follow_redirects=False)
+    page = c.get("/login")
+    tok = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    assert c.post("/login", data={"password": PW, "csrf": tok}).status_code == 303
+    c.csrf = re.search(r'name="csrf" value="([^"]+)"', c.get("/cases").text).group(1)
+    return c
+
+
+def test_dashboard_renders(client, state):
+    state.engine.submit(state.agent, "c1", "users", "p")
+    r = client.get("/?case=C1")
+    assert r.status_code == 200 and "<svg" in r.text and "pending_approval" in r.text
+
+
+def test_approve_from_ui_runs_query(client, state):
+    out = state.engine.submit(state.agent, "c1", "users", "look at users")
+    assert out["status"] == "pending_approval"
+    page = client.get("/cases/C1/approvals")
+    assert "look at users" in page.text and out["query_id"] in page.text
+    r = client.post("/cases/C1/approvals", data={"csrf": client.csrf, "action": "approve", "ids": out["query_id"]})
+    assert r.status_code == 303
+    state.engine.wait("C1", out["query_id"], 5)
+    assert state.engine.query_view("C1", out["query_id"])["status"] == "succeeded"
+    rec = [x for x in state.auditor.for_case("C1").read_all() if x["action"] == "query.approved"][-1]
+    assert rec["actor"] == "admin"
+
+
+def test_batch_reject_from_ui(client, state):
+    b = state.engine.submit_batch(state.agent, "sweep", [{"connection": "c1", "query": "a"},
+                                                         {"connection": "c1", "query": "b"}])
+    r = client.post("/cases/C1/approvals", data={"csrf": client.csrf, "action": "reject_batch",
+                                                 "batch_id": b["batch_id"], "note": "too broad"})
+    assert r.status_code == 303
+    assert {q["status"] for q in (state.engine.query_view("C1", x["query_id"]) for x in b["items"])} == {"cancelled"}
+
+
+def test_groups_tree_rendered_nested(client, state):
+    g1 = state.repo.create_group("C1", "phase", "Initial access", "", None, "agent")
+    g2 = state.repo.create_group("C1", "system", "SystemA", "", g1["id"], "agent")
+    q = state.engine.submit(state.agent, "c1", "users", "p", group_id=g2["id"])
+    html = client.get("/cases/C1/groups").text
+    outer = html.index("Initial access")
+    inner = html.index("SystemA")
+    assert outer < inner and q["query_id"] in html[inner:]
+    assert html.count("<details") >= 2
+
+
+def test_merge_from_ui(client, state):
+    g1 = state.repo.create_group("C1", "hypothesis", "H1", "", None, "agent")
+    g2 = state.repo.create_group("C1", "hypothesis", "H1 dup", "", None, "agent")
+    q = state.engine.submit(state.agent, "c1", "users", "p", group_id=g2["id"])
+    r = client.post(f"/cases/C1/groups/{g2['id']}", data={"csrf": client.csrf, "action": "merge", "into": g1["id"]})
+    assert r.status_code == 303
+    assert [g["id"] for g in state.repo.list_groups("C1")] == [g1["id"]]
+    row = state.db.conn.execute("SELECT group_id FROM query WHERE case_id='C1' AND id=?", (q["query_id"],)).fetchone()
+    assert row[0] == g1["id"]
+
+
+def test_query_detail_and_history(client, state):
+    state.repo.update_case("C1", "admin", approval_mode="auto")
+    q = state.engine.submit(state.agent, "c1", "users", "who logged in")
+    assert q["status"] == "succeeded"
+    hist = client.get("/cases/C1/queries?status=succeeded").text
+    assert q["query_id"] in hist and "who logged in" in hist
+    det = client.get(f"/cases/C1/queries/{q['query_id']}").text
+    assert q["evidence_sha256"] in det and "http.request" in det
+    ev = client.get(f"/cases/C1/queries/{q['query_id']}/evidence")
+    assert ev.status_code == 200 and json.loads(ev.content)["rows"][0]["q"] == "users"
+    assert client.get("/cases/C1/queries/Q-999999").status_code == 404
+
+
+def test_findings_review(client, state):
+    state.repo.update_case("C1", "admin", approval_mode="auto")
+    q = state.engine.submit(state.agent, "c1", "users", "p")
+    fid = state.repo.record_finding("C1", None, "users seen", [{"query_id": q["query_id"], "row": 0,
+                                                               "fields": {"q": "users"}}], "agent")
+    assert "users seen" in client.get("/cases/C1/findings").text
+    r = client.post(f"/cases/C1/findings/{fid}/review", data={"csrf": client.csrf, "decision": "confirmed", "note": ""})
+    assert r.status_code == 303 and state.repo.list_findings("C1")[0]["status"] == "confirmed"
+
+
+def test_export_contains_head_hash(client, state):
+    state.repo.update_case("C1", "admin", approval_mode="auto")
+    q = state.engine.submit(state.agent, "c1", "users", "p")
+    r = client.get("/cases/C1/export")
+    assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    names = z.namelist()
+    head = json.loads(z.read("head.json"))
+    assert head["head_hash"] == state.auditor.for_case("C1").verify()["head_hash"]
+    assert "audit.jsonl" in names and "queries.csv" in names and "findings.json" in names
+    assert f"evidence/{q['evidence_sha256']}.json" in names
+    assert "T" not in json.dumps([n for n in names if "secret" in n])
+
+
+def test_audit_page_and_activity_api(client, state):
+    assert "ok" in client.get("/cases/C1/audit").text.lower()
+    acts = client.get("/api/activity?case=C1").json()
+    assert acts["records"] and all("details" in r for r in acts["records"])
+    assert client.get("/api/activity?case=NOPE").status_code == 404
+
+
+def test_activity_api_requires_login(state):
+    c = TestClient(build(state), base_url="http://127.0.0.1:8766", follow_redirects=False)
+    assert c.get("/api/activity?case=C1").status_code in (303, 401)
