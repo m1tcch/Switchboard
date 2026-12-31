@@ -121,7 +121,12 @@ def cmd_serve(args, settings: Settings) -> int:
         print("Settings ok.")
         return 0
     state = _state(settings)
-    state.repo.audit(None, "server.started", "system", {"bind": settings.bind, "mcp_port": settings.mcp_port,
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        ver = version("switchboard")
+    except PackageNotFoundError:
+        ver = "unknown"
+    state.repo.audit(None, "server.started", "system", {"version": ver, "bind": settings.bind, "mcp_port": settings.mcp_port,
                                                         "admin_port": settings.admin_port, "tls": settings.tls})
     state.engine.recover_on_start()
     asyncio.run(_serve(settings, state))

@@ -73,6 +73,21 @@ docker compose up -d
 
 The master key is written to `./secrets/master_key`. Back it up and keep it out of git: without it, stored credentials can't be read. Compose publishes both ports on 127.0.0.1 only, which is why it may serve plain HTTP inside the container.
 
+#### Upgrading in place
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+Everything lives in the `switchboard-data` volume and `./secrets`, so a new image keeps your cases, connections and their sign-ins, agent keys, query history, evidence, audit logs, usage and price settings. On start:
+
+- If the database needs new columns, Switchboard first saves a copy to `/data/backups/`, then upgrades it.
+- Approved queries that hadn't started yet run as soon as the server is back. Queries cut off mid-run are marked failed with "interrupted by restart" and can be rerun from the Queries page. Pending approvals stay pending.
+- If the master key doesn't match the data, Switchboard refuses to start instead of losing access to the stored sign-ins.
+
+You'll need to sign in to the admin UI again, and a device-code sign-in that was halfway through has to be restarted. Never run `docker compose down -v` or `init` with a new key file on an existing volume: `-v` deletes the data volume.
+
 ## Quick start
 
 1. **Set it up:** `switchboard init` creates the data folder, a master key (in the OS keyring) and the admin password.

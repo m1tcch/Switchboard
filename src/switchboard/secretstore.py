@@ -79,6 +79,15 @@ class SecretStore:
         self._lock = lock or threading.RLock()
         with self._lock:
             conn.execute(TABLE)
+            row = conn.execute("SELECT ref FROM secret LIMIT 1").fetchone()
+        if row is not None:  # fail at start, not later on every sign-in, if the key was swapped
+            try:
+                self.get(row[0])
+            except SwitchboardError:
+                raise SwitchboardError(
+                    "The master key does not match this data folder: its stored sign-ins and audit keys were "
+                    "encrypted with another key. Start with the original key (SWITCHBOARD_MASTER_KEY_FILE, "
+                    "SWITCHBOARD_MASTER_KEY or the OS keyring); never create a new one for an existing folder.") from None
 
     def _write(self, sql: str, args: tuple) -> None:
         with self._lock:
