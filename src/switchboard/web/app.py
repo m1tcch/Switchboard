@@ -79,6 +79,60 @@ class Web:
         except json.JSONDecodeError as e:
             raise SwitchboardError(f"{label} must be valid JSON ({e.msg} at position {e.pos}).") from None
 
+    def config_from(self, form, cn, platform: str) -> dict:
+        """The platform's setup fields (cfg_<platform>_<name>), then any advanced JSON merged on top."""
+        out: dict[str, Any] = {}
+        for f in cn.config_fields:
+            key, kind = f"cfg_{platform}_{f['name']}", f.get("type", "text")
+            if kind == "bool":
+                if f"{key}__present" in form:  # unticked checkboxes are not posted
+                    out[f["name"]] = form.get(key) == "on"
+                continue
+            raw = (form.get(key) or "").strip()
+            if not raw:
+                continue
+            if kind == "number":
+                try:
+                    out[f["name"]] = float(raw)
+                except ValueError:
+                    raise SwitchboardError(f"{f['label']} must be a number.") from None
+            else:
+                out[f["name"]] = {"true": True, "false": False}.get(raw, raw) if kind == "select" else raw
+        extra = self.jfield(form, "config", "Advanced config", {})
+        if not isinstance(extra, dict):
+            raise SwitchboardError("Advanced config must be a JSON object.")
+        return {**out, **extra}
+
+    @staticmethod
+    def policy_from(form) -> dict | None:
+        """Policy number fields (pol_<name>; blank = inherit), or legacy JSON in `policy`. None = not posted."""
+        from ..policy import Policy
+        names = list(Policy().as_dict())
+        if not any(f"pol_{n}" in form for n in names):
+            return Web.jfield(form, "policy", "Policy", {}) if "policy" in form else None
+        out = {}
+        for n in names:
+            raw = (form.get(f"pol_{n}") or "").strip()
+            if raw:
+                if not raw.isdigit():
+                    raise SwitchboardError(f"{n.replace('_', ' ')} must be a whole number.")
+                out[n] = int(raw)
+        return out
+
+    @staticmethod
+    def headers_from(form) -> dict:
+        raw = (form.get("extra_headers") or "").strip()
+        if raw.startswith("{"):
+            return Web.jfield(form, "extra_headers", "Extra headers", {})
+        out = {}
+        for line in raw.splitlines():
+            if line.strip():
+                name, sep, value = line.partition(":")
+                if not sep or not name.strip():
+                    raise SwitchboardError(f"Extra header line {line.strip()!r} must look like 'Name: value'.")
+                out[name.strip()] = value.strip()
+        return out
+
     # ------------------------------------------------------------------ login
     async def login_page(self, request: Request) -> Response:
         if not auth.admin_exists(self.s):
@@ -124,18 +178,26 @@ class Web:
         self.repo.create_case(cid, (form.get("title") or "").strip(), form.get("approval_mode") or "manual", ACTOR)
         return RedirectResponse(f"/cases/{cid}", 303)
 
+    def policy_fields(self, current: dict | None, inherited: dict | None = None) -> list[dict]:
+        labels = {"default_range_hours": "Default time range (hours)", "max_range_days": "Maximum time range (days)",
+                  "concurrency": "Queries at once per connection", "rate_per_min": "Queries per minute per connection"}
+        base = inherited or self.s.engine.policy_for({"policy": {}}, None).as_dict()
+        return [{"name": n, "label": labels.get(n, n), "value": (current or {}).get(n), "inherit": base[n]}
+                for n in base]
+
     async def case(self, request: Request) -> Response:
         cid = request.path_params["cid"]
         case = self.repo.get_case(cid)
         return self.render(request, "case.html", {
             "case": case, "connections": self.repo.list_connections(cid),
             "pending": len(self.s.engine.pending(cid)), "keys": self.repo.list_agent_keys(cid),
-            "policy_json": json.dumps(case["policy"] or {}, indent=2)})
+            "policy_fields": self.policy_fields(case["policy"]),
+            "setup": {p: connectors.get(p) for p in connectors.platforms()}})
 
     async def case_settings(self, request: Request, form) -> Response:
         cid = request.path_params["cid"]
         self.repo.update_case(cid, ACTOR, title=form.get("title"), approval_mode=form.get("approval_mode"),
-                              policy=self.jfield(form, "policy", "Policy", {}))
+                              policy=self.policy_from(form) or {})
         return RedirectResponse(f"/cases/{cid}", 303)
 
     async def close_case(self, request: Request, form) -> Response:
@@ -147,8 +209,10 @@ class Web:
     async def create_connection(self, request: Request, form) -> Response:
         cid = request.path_params["cid"]
         name = (form.get("name") or "").strip()
-        self.repo.create_connection(cid, name, form.get("platform") or "", self.jfield(form, "config", "Config", {}),
-                                    form.get("auth_method") or "", ACTOR)
+        platform = form.get("platform") or ""
+        cn = connectors.get(platform)
+        method = form.get(f"auth_{platform}") or form.get("auth_method") or ""
+        self.repo.create_connection(cid, name, platform, self.config_from(form, cn, platform), method, ACTOR)
         return RedirectResponse(f"/cases/{cid}/connections/{name}", 303)
 
     async def connection(self, request: Request) -> Response:
@@ -159,21 +223,24 @@ class Web:
         return self.render(request, "connection.html", {
             "case": self.repo.get_case(cid), "conn": conn, "connector": cn, "fields": fields,
             "config_json": json.dumps(conn["config"], indent=2),
-            "extra_headers_json": json.dumps(conn["caller"].get("extra_headers") or {}, indent=2),
-            "policy_json": json.dumps(conn["policy"] or {}, indent=2),
+            "extra_headers_text": "\n".join(f"{k}: {v}" for k, v in (conn["caller"].get("extra_headers") or {}).items()),
+            "policy_fields": self.policy_fields(conn["policy"]),
             "probe_json": json.dumps(conn["probe"], indent=2, default=str) if conn["probe"] else None,
             "pending": (self.pending.get(conn["id"]) or {}).get("public"),
             "default_ua": __import__("switchboard.caller", fromlist=["DEFAULT_UA"]).DEFAULT_UA})
 
     async def update_connection(self, request: Request, form) -> Response:
         cid, name = request.path_params["cid"], request.path_params["name"]
-        caller: dict[str, Any] = {"extra_headers": self.jfield(form, "extra_headers", "Extra headers", {}),
+        caller: dict[str, Any] = {"extra_headers": self.headers_from(form),
                                   "client_hints": form.get("client_hints", "on") == "on"}
         if (form.get("user_agent") or "").strip():
             caller["user_agent"] = form["user_agent"].strip()
         mode = form.get("approval_mode") or None
-        self.repo.update_connection(cid, name, ACTOR, config=self.jfield(form, "config", "Config", {}), caller=caller,
-                                    policy=self.jfield(form, "policy", "Policy", {}), approval_mode=mode)
+        conn = self.repo.get_connection(cid, name)
+        policy = self.policy_from(form)
+        self.repo.update_connection(cid, name, ACTOR, config=self.config_from(form, connectors.get(conn["platform"]),
+                                                                              conn["platform"]),
+                                    caller=caller, policy=policy if policy is not None else {}, approval_mode=mode)
         return RedirectResponse(f"/cases/{cid}/connections/{name}", 303)
 
     def _probe(self, conn: dict) -> None:

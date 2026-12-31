@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_forms.html" as forms %}
 {% block title %}{{ conn.name }}{% endblock %}
 {% block body %}
 <p><a href="/cases/{{ case.id }}">← {{ case.id }}</a></p>
@@ -61,13 +62,15 @@
 <h2>Settings</h2>
 <form method="post" action="/cases/{{ case.id }}/connections/{{ conn.name }}" class="grid">
   <input type="hidden" name="csrf" value="{{ csrf }}">
-  <label for="config">Config (JSON)</label><textarea id="config" name="config" rows="8">{{ config_json }}</textarea>
+  {{ forms.config_inputs(conn.platform, connector.config_fields, conn.config) }}
+  {% if not connector.config_fields %}<label for="config">Config (JSON)</label><textarea id="config" name="config" rows="8">{{ config_json }}</textarea>{% endif %}
   <label for="ua">User-Agent</label><input id="ua" name="user_agent" value="{{ conn.caller.user_agent or '' }}" placeholder="{{ default_ua }}">
   <label for="ch">Send Chrome client hints</label>
   <select id="ch" name="client_hints"><option value="on" {% if conn.caller.client_hints != False %}selected{% endif %}>yes</option>
     <option value="off" {% if conn.caller.client_hints == False %}selected{% endif %}>no</option></select>
-  <label for="xh">Extra headers (JSON)</label><textarea id="xh" name="extra_headers" rows="3">{{ extra_headers_json }}</textarea>
-  <label for="pol">Time policy override (JSON)</label><textarea id="pol" name="policy" rows="3">{{ policy_json }}</textarea>
+  <label for="xh">Extra headers <small>(one "Name: value" per line)</small></label><textarea id="xh" name="extra_headers" rows="3" placeholder="X-Case-Ref: IR-2026-014">{{ extra_headers_text }}</textarea>
+  <h3 class="span">Query limits for this connection <small>(blank = case or server default)</small></h3>
+  {{ forms.policy_inputs(policy_fields) }}
   <label for="am">Approval override</label>
   <select id="am" name="approval_mode"><option value="" {% if not conn.approval_mode %}selected{% endif %}>use the case setting</option>
     {% for m in approval_modes %}<option {% if m == conn.approval_mode %}selected{% endif %}>{{ m }}</option>{% endfor %}</select>

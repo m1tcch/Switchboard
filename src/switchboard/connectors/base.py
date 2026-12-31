@@ -55,6 +55,8 @@ class Connector:
     routes: tuple[Route, ...] = ()
     tools: dict[str, str] = {}
     languages: str = ""  # one line for the agent: what `query` accepts
+    # setup form: {name, label, type: text|number|bool|select, options: [(value, label)], default, placeholder, help}
+    config_fields: tuple[dict, ...] = ()
 
     # --- configuration
     def validate_config(self, config: dict) -> dict:

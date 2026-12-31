@@ -223,3 +223,38 @@ def test_favicon_linked_and_served(client):
     assert 'rel="icon"' in page and "/static/favicon.ico" in page
     for f in ("favicon.ico", "favicon-32.png", "apple-touch-icon.png"):
         assert client.get(f"/static/{f}").status_code == 200, f
+
+
+def test_connection_created_from_form_fields(client, state):
+    csrf = login(client)
+    state.repo.create_case("C1", "t", "manual", "admin")
+    page = client.get("/cases/C1").text
+    assert 'name="cfg_splunk_url"' in page and 'name="auth_splunk"' in page  # a form per platform, no JSON needed
+    r = client.post("/cases/C1/connections", data={
+        "csrf": csrf, "name": "spl", "platform": "splunk", "auth_splunk": "session_cookie",
+        "cfg_splunk_url": "https://splunk.example.com:8000", "cfg_splunk_mode": "web", "cfg_splunk_locale": "en-GB",
+        "cfg_splunk_verify_tls__present": "1", "cfg_splunk_timeout_seconds": "60",
+        "cfg_elastic_url": "https://ignored.example.com"})
+    assert r.status_code == 303, r.text
+    c = state.repo.get_connection("C1", "spl")
+    assert c["auth_method"] == "session_cookie"
+    assert c["config"] == {"url": "https://splunk.example.com:8000", "mode": "web", "locale": "en-GB",
+                           "verify_tls": False, "ca_cert": None, "timeout_seconds": 60.0}
+    page = client.get("/cases/C1/connections/spl").text
+    assert 'value="https://splunk.example.com:8000"' in page and 'name="pol_max_range_days"' in page
+
+
+def test_policy_and_headers_from_form_fields(client, state):
+    csrf = login(client)
+    state.repo.create_case("C1", "t", "manual", "admin")
+    state.repo.create_connection("C1", "c1", "stub", {"url": "https://api.test"}, "api_key", "admin")
+    r = client.post("/cases/C1/connections/c1", data={
+        "csrf": csrf, "config": '{"url": "https://api.test"}', "user_agent": "",
+        "extra_headers": "X-Case: C1\nX-Team: IR", "pol_max_range_days": "7", "pol_concurrency": "",
+        "approval_mode": ""})
+    assert r.status_code == 303, r.text
+    c = state.repo.get_connection("C1", "c1")
+    assert c["policy"] == {"max_range_days": 7}
+    assert c["caller"]["extra_headers"] == {"X-Case": "C1", "X-Team": "IR"}
+    r = client.post("/cases/C1/connections/c1", data={"csrf": csrf, "pol_max_range_days": "seven"})
+    assert r.status_code == 400

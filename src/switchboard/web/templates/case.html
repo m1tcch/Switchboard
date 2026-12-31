@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_forms.html" as forms %}
 {% block title %}{{ case.id }}{% endblock %}
 {% block body %}
 <h1>{{ case.id }} <small>{{ case.title }}</small></h1>
@@ -31,17 +32,35 @@
 </table>
 
 <h3>Add connection</h3>
-<form method="post" action="/cases/{{ case.id }}/connections" class="grid">
+<form method="post" action="/cases/{{ case.id }}/connections" class="grid" id="addconn">
   <input type="hidden" name="csrf" value="{{ csrf }}">
-  <label for="name">Name</label><input id="name" name="name" required>
+  <label for="name">Name</label><input id="name" name="name" required placeholder="e.g. prod-splunk">
   <label for="platform">Platform</label>
-  <select id="platform" name="platform">{% for p in platforms %}<option>{{ p }}</option>{% endfor %}</select>
-  <label for="auth_method">Sign-in method</label><input id="auth_method" name="auth_method" required
-    placeholder="e.g. api_key, basic, session_cookie, oauth_device, oauth_client">
-  <label for="config">Config (JSON)</label>
-  <textarea id="config" name="config" rows="5" placeholder='{"url": "https://kibana.example.com:5601", "mode": "kibana"}'></textarea>
+  <select id="platform" name="platform">{% for p in setup %}<option>{{ p }}</option>{% endfor %}</select>
+  {% for p, cn in setup.items() %}
+  <fieldset class="span platform-fields grid" data-platform="{{ p }}">
+    <legend>{{ p }} settings</legend>
+    <label for="auth_{{ p }}">Sign-in method</label>
+    <select id="auth_{{ p }}" name="auth_{{ p }}">{% for m in cn.auth_methods %}<option>{{ m }}</option>{% endfor %}</select>
+    {{ forms.config_inputs(p, cn.config_fields, {}) }}
+  </fieldset>
+  {% endfor %}
+  <details class="span"><summary>Advanced: extra config as JSON (optional, merged over the fields)</summary>
+    <textarea id="config" name="config" rows="3" placeholder='{"time_field": "event.created"}'></textarea></details>
   <span></span><button>Add connection</button>
 </form>
+<script>
+(function () {
+  const sel = document.getElementById("platform");
+  function show() {
+    document.querySelectorAll("#addconn .platform-fields").forEach(fs => {
+      const on = fs.dataset.platform === sel.value;
+      fs.hidden = !on; fs.disabled = !on;  // disabled fieldsets are not posted
+    });
+  }
+  sel.addEventListener("change", show); show();
+})();
+</script>
 
 {% if case.status == 'open' %}
 <h2>Case settings</h2>
@@ -52,8 +71,8 @@
   <select id="am2" name="approval_mode">
     {% for m in approval_modes %}<option {% if m == case.approval_mode %}selected{% endif %}>{{ m }}</option>{% endfor %}
   </select>
-  <label for="pol">Time policy override (JSON)</label>
-  <textarea id="pol" name="policy" rows="4">{{ policy_json }}</textarea>
+  <h3 class="span">Query limits for this case <small>(blank = server default)</small></h3>
+  {{ forms.policy_inputs(policy_fields) }}
   <span></span><button>Save</button>
 </form>
 <form method="post" action="/cases/{{ case.id }}/close" onsubmit="return confirm('Close this case? Agents can no longer query it.')">
