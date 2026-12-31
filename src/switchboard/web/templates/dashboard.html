@@ -11,36 +11,91 @@
   <label>To <input name="until" value="{{ f.until or '' }}" size="20"></label>
   <button>Apply</button>
 </form>
-{% set st = s.by_status %}
+<p class="filters">Range:
+  {% for r in ranges %}<a href="?range={{ r }}{% if f.case_id %}&case={{ f.case_id|urlencode }}{% endif %}"{% if r == range %} aria-current="true"{% endif %}>{{ r }}</a> · {% endfor %}
+  <a href="/{% if f.case_id %}?case={{ f.case_id|urlencode }}{% endif %}"{% if not range and not f.since %} aria-current="true"{% endif %}>all</a>
+  <label class="auto"><input type="checkbox" id="auto" checked> Auto-update every 10 s</label>
+  <span id="updated" class="meta"></span></p>
+<div id="live">
+{% set st = s.by_status %}{% set total = st.values()|sum %}{% set t = s.tokens %}
+{% set done = st.get('succeeded', 0) + st.get('failed', 0) %}
 <div class="cards">
-  <div class="card"><div class="n">{{ st.values()|sum }}</div><div class="l">queries</div></div>
-  <div class="card"><div class="n">{{ st.get('succeeded', 0) }}</div><div class="l">succeeded</div></div>
-  <div class="card"><div class="n">{{ st.get('failed', 0) }}</div><div class="l">failed</div></div>
+  <div class="card"><div class="n">{{ '{:,}'.format(total) }}</div><div class="l">queries</div></div>
+  <div class="card"><div class="n">{{ '%.0f'|format(100 * st.get('succeeded', 0) / done) if done else '—' }}%</div><div class="l">success rate <small>(of queries that ran)</small></div></div>
+  <div class="card"><div class="n">{{ st.get('failed', 0) }}</div><div class="l">failed{% if rerunnable_total %} · {{ rerunnable_total }} rerunnable{% endif %}</div></div>
   <div class="card"><div class="n">{{ st.get('refused', 0) }}</div><div class="l">refused by Switchboard</div></div>
-  <div class="card"><div class="n">{{ pending }}</div><div class="l">waiting for approval</div></div>
-  <div class="card"><div class="n">{{ '{:,}'.format(s.by_platform|sum(attribute='rows')) }}</div><div class="l">rows returned</div></div>
-  <div class="card"><div class="n">{{ '{:,}'.format(s.tokens.total) }}</div><div class="l">est. agent tokens</div></div>
-  <div class="card"><div class="n">${{ '%.2f'|format(s.tokens.cost_usd) }}</div><div class="l">est. cost ({{ s.tokens.model }})</div></div>
+  <div class="card"><a href="/approvals"><div class="n">{{ pending }}</div><div class="l">waiting for approval</div></a></div>
+  <div class="card"><div class="n">{{ active_cases }}</div><div class="l">open cases</div></div>
+  <div class="card"><div class="n">{{ '{:,}'.format(s.by_platform|sum(attribute='rows')) }}</div><div class="l">rows · {{ '%.1f'|format((s.by_platform|sum(attribute='bytes')) / 1048576) }} MB</div></div>
+  <div class="card"><div class="n">{{ '{:,}'.format(s.duration_ms.p50) if s.duration_ms.p50 is not none else '—' }} ms</div><div class="l">median query time · p95 {{ '{:,}'.format(s.duration_ms.p95) if s.duration_ms.p95 is not none else '—' }} ms</div></div>
+  <div class="card"><div class="n">{{ '{:,}'.format(t.total) }} / {{ '{:,}'.format(t.out_total) }}</div><div class="l">est. tokens to / from agents</div></div>
+  <div class="card"><div class="n">${{ '%.2f'|format(t.cost_with_context_usd) }}</div><div class="l">est. cost · ${{ '%.2f'|format(t.cost_usd) }} without context re-reads</div></div>
 </div>
-<p class="meta">Token and cost figures are estimates: Switchboard counts the characters it returns to the agent (÷4). It cannot see the model's own reasoning or output tokens.</p>
+
+<section class="attention">
+<h2>Needs attention</h2>
+<ul>
+  {% if pending %}<li><a href="/approvals">{{ pending }} quer{{ 'y' if pending == 1 else 'ies' }} waiting for approval</a></li>{% endif %}
+  {% for c in reauth %}<li><a href="/cases/{{ c.case_id }}">{{ c.case_id }} / {{ c.name }}</a> ({{ c.platform }}) needs sign-in: {{ c.status_detail or c.status }}</li>{% endfor %}
+  {% for q in rerunnable %}<li><a href="/cases/{{ q.case_id }}/queries/{{ q.id }}">{{ q.case_id }} {{ q.id }}</a> failed and can be rerun: <span class="meta">{{ q.error|truncate(90) }}</span></li>{% endfor %}
+  {% if proposed %}<li>{{ proposed }} finding{{ 's' if proposed != 1 }} proposed by agents, waiting for review</li>{% endif %}
+  {% if not (pending or reauth or rerunnable or proposed) %}<li class="meta">Nothing needs you right now.</li>{% endif %}
+</ul>
+</section>
+
 <div class="charts">
-  <div class="chart"><h2>Queries over time</h2>{{ chart_time|safe }}</div>
-  <div class="chart"><h2>Queries by platform</h2>{{ chart_platform|safe }}</div>
+  <div class="chart"><h2>Queries over time <small>per {{ s.bucket }}</small></h2>{{ chart_time|safe }}</div>
+  <div class="chart"><h2>Outcome by platform</h2>{{ chart_outcome|safe }}</div>
+  <div class="chart"><h2>Cumulative estimated cost</h2>{{ chart_cumulative|safe }}</div>
+  <div class="chart"><h2>Estimated cost by model</h2>{{ chart_model|safe }}</div>
+  <div class="chart"><h2>Estimated cost by agent key</h2>{{ chart_agent|safe }}</div>
   <div class="chart"><h2>Rows returned by connection</h2>{{ chart_volume|safe }}</div>
-  <div class="chart"><h2>Estimated tokens by agent key</h2>{{ chart_tokens|safe }}</div>
 </div>
-<details><summary>Table view</summary>
+<details class="method"><summary>How tokens and cost are estimated</summary>
+<p>Switchboard prices every call at the model the agent reports (<code>status(model=…)</code>, the
+<code>X-Switchboard-Model</code> header, or the model set on its key); calls with no model use the default in
+Settings. Three parts, all estimates:</p>
+<ul>
+  <li><strong>Results read</strong>: tokens Switchboard returned to the agent, at the model's input price.</li>
+  <li><strong>Calls written</strong>: tokens in the agent's tool calls, at the output price.</li>
+  <li><strong>Context re-reads</strong>: each later call re-reads earlier results still in the agent's context
+    (capped at 150k tokens, reset after a 30-minute pause), at the cache-read price (10% of input).</li>
+</ul>
+<p>Token counts use an offline approximation of a tokenizer that tracks JSON output better than characters ÷ 4.
+Switchboard can't see the agent's own reasoning, other tools, or the user's messages, so the real bill is higher.</p>
+</details>
+
+<h2>Cases</h2>
+<table><thead><tr><th>Case</th><th>Status</th><th>Approval</th><th>Queries</th><th>Succeeded</th><th>Failed</th><th>Refused</th><th>Waiting</th><th>Connections</th><th>Last query</th></tr></thead>
+<tbody>{% for o in overview %}<tr><td><a href="/cases/{{ o.case.id }}">{{ o.case.id }}</a> <small>{{ o.case.title }}</small></td>
+<td>{{ o.case.status }}</td><td>{{ o.case.approval_mode }}</td><td>{{ o.queries }}</td><td>{{ o.succeeded }}</td><td>{{ o.failed }}</td><td>{{ o.refused }}</td>
+<td>{% if o.pending %}<a href="/cases/{{ o.case.id }}/approvals">{{ o.pending }}</a>{% else %}0{% endif %}</td>
+<td>{{ o.connections }}{% if o.reauth %} <span class="error">({{ o.reauth }} need sign-in)</span>{% endif %}</td><td>{{ o.last or '—' }}</td></tr>
+{% else %}<tr><td colspan="10">No cases yet. <a href="/cases">Create one</a>.</td></tr>{% endfor %}</tbody></table>
+
+<h2>Recent queries</h2>
+<table><thead><tr><th>Query</th><th>Case</th><th>Connection</th><th>Status</th><th>Purpose</th><th>Rows</th><th>ms</th><th>Created</th></tr></thead>
+<tbody>{% for q in recent %}<tr><td><a href="/cases/{{ q.case_id }}/queries/{{ q.id }}">{{ q.id }}</a></td><td>{{ q.case_id }}</td><td>{{ q.connection or '' }}</td>
+<td><span class="status s-{{ q.status }}">{{ q.status }}</span></td><td>{{ q.purpose }}</td><td>{{ q.row_count if q.row_count is not none else '' }}</td>
+<td>{{ q.duration_ms if q.duration_ms is not none else '' }}</td><td>{{ q.created_at }}</td></tr>
+{% else %}<tr><td colspan="8">No queries yet.</td></tr>{% endfor %}</tbody></table>
+
+<details data-keep="table"><summary>Table view of the charts</summary>
 <table><thead><tr><th>Case</th><th>Connection</th><th>Platform</th><th>Queries</th><th>Succeeded</th><th>Failed</th><th>Refused</th><th>Rows</th><th>Bytes</th></tr></thead>
 <tbody>{% for r in s.by_connection %}<tr><td>{{ r.case_id }}</td><td>{{ r.connection }}</td><td>{{ r.platform }}</td><td>{{ r.queries }}</td>
 <td>{{ r.succeeded }}</td><td>{{ r.failed }}</td><td>{{ r.refused }}</td><td>{{ r.rows }}</td><td>{{ r.bytes }}</td></tr>{% endfor %}</tbody></table>
-<table><thead><tr><th>Hour (UTC)</th>{% for k in ['succeeded','failed','refused','pending_approval','cancelled'] %}<th>{{ k }}</th>{% endfor %}</tr></thead>
+<table><thead><tr><th>{{ s.bucket|capitalize }} (UTC)</th>{% for k in ['succeeded','failed','refused','pending_approval','cancelled'] %}<th>{{ k }}</th>{% endfor %}</tr></thead>
 <tbody>{% for b in s.over_time %}<tr><td>{{ b.bucket }}</td>{% for k in ['succeeded','failed','refused','pending_approval','cancelled'] %}<td>{{ b.get(k, 0) }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>
-<table><thead><tr><th>Agent key</th><th>Case</th><th>Est. tokens</th><th>Est. cost</th></tr></thead>
-<tbody>{% for r in s.tokens.per_agent %}<tr><td>{{ r.label }}</td><td>{{ r.case_id }}</td><td>{{ r.tokens }}</td><td>${{ '%.4f'|format(r.cost_usd) }}</td></tr>{% endfor %}</tbody></table>
+<table><thead><tr><th>Model</th><th>Priced as</th><th>Tokens to agent</th><th>Tokens from agent</th><th>Context re-read</th><th>Results read</th><th>Calls written</th><th>Re-reads</th></tr></thead>
+<tbody>{% for r in t.by_model %}<tr><td>{{ r.model }}</td><td>{{ r.priced_as }}</td><td>{{ '{:,}'.format(r.tokens) }}</td><td>{{ '{:,}'.format(r.out_tokens) }}</td><td>{{ '{:,}'.format(r.reread_tokens) }}</td>
+<td>${{ '%.4f'|format(r.in_cost_usd) }}</td><td>${{ '%.4f'|format(r.out_cost_usd) }}</td><td>${{ '%.4f'|format(r.context_cost_usd) }}</td></tr>{% endfor %}</tbody></table>
+<table><thead><tr><th>Agent key</th><th>Case</th><th>Tokens to agent</th><th>Tokens from agent</th><th>Est. cost</th></tr></thead>
+<tbody>{% for r in t.per_agent %}<tr><td>{{ r.label }}</td><td>{{ r.case_id }}</td><td>{{ '{:,}'.format(r.tokens) }}</td><td>{{ '{:,}'.format(r.out_tokens) }}</td><td>${{ '%.4f'|format(r.cost_usd + r.context_cost_usd) }}</td></tr>{% endfor %}</tbody></table>
 </details>
 <div class="charts">
   <div class="chart"><h2>Top refusals</h2><table>{% for r in s.top_refusals %}<tr><td>{{ r.reason }}</td><td>{{ r.count }}</td></tr>{% else %}<tr><td>None</td></tr>{% endfor %}</table></div>
   <div class="chart"><h2>Top errors</h2><table>{% for r in s.top_errors %}<tr><td>{{ r.reason }}</td><td>{{ r.count }}</td></tr>{% else %}<tr><td>None</td></tr>{% endfor %}</table></div>
+</div>
 </div>
 <h2>Live activity {% if f.case_id %}in {{ f.case_id }}{% else %}(server log){% endif %}</h2>
 <table id="activity"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead><tbody></tbody></table>
@@ -64,6 +119,27 @@
     } catch (e) { /* keep the last list */ }
   }
   load(); setInterval(load, 5000);
+})();
+(function () {  // refresh the numbers and charts in place; keep open <details>; pause while the tab is hidden
+  const box = document.getElementById("auto"), stamp = document.getElementById("updated");
+  if (localStorage.getItem("sb-auto") === "off") box.checked = false;
+  box.addEventListener("change", () => localStorage.setItem("sb-auto", box.checked ? "on" : "off"));
+  async function refresh() {
+    if (!box.checked || document.hidden) return;
+    try {
+      const r = await fetch(location.href, {credentials: "same-origin"});
+      if (!r.ok) return;
+      const fresh = new DOMParser().parseFromString(await r.text(), "text/html").getElementById("live");
+      const live = document.getElementById("live");
+      if (!fresh || !live) return;
+      const open = [...live.querySelectorAll("details")].map(d => d.open);
+      live.replaceWith(fresh);
+      fresh.querySelectorAll("details").forEach((d, i) => { if (open[i]) d.open = true; });
+      stamp.textContent = "updated " + new Date().toLocaleTimeString();
+    } catch (e) { /* keep what is shown */ }
+  }
+  setInterval(refresh, 10000);
+  document.addEventListener("visibilitychange", refresh);
 })();
 </script>
 {% endblock %}

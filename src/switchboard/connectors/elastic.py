@@ -74,6 +74,19 @@ class ElasticConnector(Connector):
                  "esql (query is ES|QL starting with FROM/ROW/SHOW/TS), or count (JSON body with 'query', "
                  "options.index required). The time range is applied on options.time_field or the "
                  "connection's time field.")
+    config_fields = (
+        {"name": "url", "label": "URL", "placeholder": "https://kibana.example.com:5601",
+         "help": "Elasticsearch (usually :9200) or Kibana (usually :5601)."},
+        {"name": "mode", "label": "Connect through", "type": "select", "default": "elasticsearch",
+         "options": [("elasticsearch", "Elasticsearch API"), ("kibana", "Kibana (console proxy, cookie sign-in)")]},
+        {"name": "time_field", "label": "Time field", "default": "@timestamp"},
+        {"name": "verify_tls", "label": "Verify TLS certificate", "type": "bool", "default": True},
+        {"name": "ca_cert", "label": "CA bundle path (optional)", "placeholder": "/certs/elastic-ca.pem"},
+        {"name": "timeout_seconds", "label": "HTTP timeout (seconds)", "type": "number", "default": 120},
+        {"name": "kibana_provider_type", "label": "Kibana login provider type", "default": "basic",
+         "help": "Kibana username/password sign-in only."},
+        {"name": "kibana_provider_name", "label": "Kibana login provider name", "default": "basic"},
+    )
 
     # ------------------------------------------------------------------ config
     def validate_config(self, config: dict) -> dict:

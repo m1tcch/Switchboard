@@ -223,3 +223,60 @@ def test_favicon_linked_and_served(client):
     assert 'rel="icon"' in page and "/static/favicon.ico" in page
     for f in ("favicon.ico", "favicon-32.png", "apple-touch-icon.png"):
         assert client.get(f"/static/{f}").status_code == 200, f
+
+
+def test_connection_created_from_form_fields(client, state):
+    csrf = login(client)
+    state.repo.create_case("C1", "t", "manual", "admin")
+    page = client.get("/cases/C1").text
+    assert 'name="cfg_splunk_url"' in page and 'name="auth_splunk"' in page  # a form per platform, no JSON needed
+    r = client.post("/cases/C1/connections", data={
+        "csrf": csrf, "name": "spl", "platform": "splunk", "auth_splunk": "session_cookie",
+        "cfg_splunk_url": "https://splunk.example.com:8000", "cfg_splunk_mode": "web", "cfg_splunk_locale": "en-GB",
+        "cfg_splunk_verify_tls__present": "1", "cfg_splunk_timeout_seconds": "60",
+        "cfg_elastic_url": "https://ignored.example.com"})
+    assert r.status_code == 303, r.text
+    c = state.repo.get_connection("C1", "spl")
+    assert c["auth_method"] == "session_cookie"
+    assert c["config"] == {"url": "https://splunk.example.com:8000", "mode": "web", "locale": "en-GB",
+                           "verify_tls": False, "ca_cert": None, "timeout_seconds": 60.0}
+    page = client.get("/cases/C1/connections/spl").text
+    assert 'value="https://splunk.example.com:8000"' in page and 'name="pol_max_range_days"' in page
+
+
+def test_policy_and_headers_from_form_fields(client, state):
+    csrf = login(client)
+    state.repo.create_case("C1", "t", "manual", "admin")
+    state.repo.create_connection("C1", "c1", "stub", {"url": "https://api.test"}, "api_key", "admin")
+    r = client.post("/cases/C1/connections/c1", data={
+        "csrf": csrf, "config": '{"url": "https://api.test"}', "user_agent": "",
+        "extra_headers": "X-Case: C1\nX-Team: IR", "pol_max_range_days": "7", "pol_concurrency": "",
+        "approval_mode": ""})
+    assert r.status_code == 303, r.text
+    c = state.repo.get_connection("C1", "c1")
+    assert c["policy"] == {"max_range_days": 7}
+    assert c["caller"]["extra_headers"] == {"X-Case": "C1", "X-Team": "IR"}
+    r = client.post("/cases/C1/connections/c1", data={"csrf": csrf, "pol_max_range_days": "seven"})
+    assert r.status_code == 400
+
+
+def test_settings_price_table_rows(client, state):
+    csrf = login(client)
+    page = client.get("/settings").text
+    assert 'value="claude-opus-5-6"' in page  # built-in prices shown as editable rows
+    r = client.post("/settings", data={"csrf": csrf, "pol_max_range_days": "14", "cost_model": "my-model",
+                                       "price_model_0": "my-model", "price_in_0": "1.5", "price_out_0": "6",
+                                       "price_model_1": "", "price_in_1": "9"})
+    assert r.status_code == 303, r.text
+    assert state.repo.get_setting("model_prices") == {"my-model": {"input_per_mtok": 1.5, "output_per_mtok": 6.0}}
+    assert state.repo.get_setting("policy") == {"max_range_days": 14}
+    r = client.post("/settings", data={"csrf": csrf, "restore_prices": "on", "cost_model": ""})
+    assert r.status_code == 303 and "claude-haiku-5-5" in state.repo.get_setting("model_prices")
+
+
+def test_key_created_with_model_puts_header_in_snippet(client, state):
+    csrf = login(client)
+    state.repo.create_case("C1", "t", "manual", "admin")
+    r = client.post("/cases/C1/keys", data={"csrf": csrf, "label": "laptop", "model": "claude-opus-5-5"})
+    assert r.status_code == 200 and "X-Switchboard-Model" in r.text and "claude-opus-5-5" in r.text
+    assert state.repo.list_agent_keys("C1")[0]["model"] == "claude-opus-5-5"

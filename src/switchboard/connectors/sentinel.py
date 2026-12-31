@@ -134,6 +134,20 @@ class SentinelConnector(Connector):
              "list_alerts": "Defender alerts_v2: args {filter?, top?}"}
     languages = ("KQL. options.api = log_analytics (default, the Sentinel workspace) or hunting (Defender XDR "
                  "advanced hunting). The time range is sent as the API timespan.")
+    config_fields = (
+        {"name": "tenant_id", "label": "Tenant id", "placeholder": "00000000-0000-0000-0000-000000000000"},
+        {"name": "workspace_id", "label": "Log Analytics workspace id",
+         "help": "The workspace GUID (customerId). Needed for KQL against the Sentinel workspace."},
+        {"name": "client_id", "label": "App registration client id (optional)",
+         "help": "Leave blank to sign in with the default public client."},
+        {"name": "subscription_id", "label": "Subscription id (optional)",
+         "help": "With resource group and workspace name: incidents and the table list."},
+        {"name": "resource_group", "label": "Resource group (optional)"},
+        {"name": "workspace_name", "label": "Workspace name (optional)"},
+        {"name": "strict_token_scopes", "label": "Strict token scopes", "type": "select", "default": "",
+         "options": [("", "automatic (on with a client id)"), ("true", "on"), ("false", "off")]},
+        {"name": "timeout_seconds", "label": "HTTP timeout (seconds)", "type": "number", "default": 180},
+    )
 
     def __init__(self):
         self._tables: dict[int, tuple[float, dict[str, str]]] = {}

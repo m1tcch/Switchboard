@@ -26,7 +26,7 @@ from . import connectors, metrics
 from .util import NotFound, SwitchboardError
 
 INSTRUCTIONS = """Switchboard brokers read-only queries to the SIEM/EDR platforms of ONE investigation case.
-- Call `status` first: it lists the connections, their query languages, lookups and the time policy.
+- Call `status` first (pass `model`: your model id, for cost estimates): it lists the connections, their query languages, lookups and the time policy.
 - Every query needs a precise `purpose`. Set time_from/time_to (ISO 8601 with Z or offset, or -24h / -7d for
   time_from); without them the default range applies. Ranges over the maximum are refused.
 - Queries may wait for the analyst's approval in the Switchboard UI (status pending_approval); collect results
@@ -35,12 +35,14 @@ INSTRUCTIONS = """Switchboard brokers read-only queries to the SIEM/EDR platform
 - Organise work with groups (kind: hypothesis / phase / system / topic, nestable) and pass group_id.
 - Every claim must cite evidence: `record_finding` with citations {query_id, row, fields: {column: exact value}}.
 - No results means "not present in the data queried", not "did not happen".
-- Do not try to work around a refusal; report it to the analyst."""
+- Do not try to work around a refusal; report it to the analyst.
+- A failed query showing `rerun_as` was rerun by the analyst: collect the new query id with `get_query`."""
 
 
 DESCRIPTIONS = {
     "status": ("Case, connections (with query language, lookups and time policy), approval mode. "
-                             "Call first."),
+               "Call first, with `model` set to your model id (e.g. claude-opus-5-5) so cost estimates use "
+               "its price."),
     "query": ("Run a read-only query on a connection. Needs purpose. time_from/time_to: ISO 8601 "
                              "with timezone, or -24h/-7d for time_from. options are platform-specific (see status). "
                              "Returns rows, or pending_approval/running with a query_id for get_query."),
@@ -67,6 +69,18 @@ def _bearer(headers) -> str | None:
     return h[7:].strip() if h[:7].lower() == "bearer " else None
 
 
+def _with_model(agent: dict, headers) -> dict:
+    """X-Switchboard-Model on a request prices that request; otherwise the model the key last reported."""
+    from .cases import check_model
+    h = headers or {}
+    raw = h.get("x-switchboard-model") or h.get("X-Switchboard-Model")
+    try:
+        model = check_model(raw)
+    except SwitchboardError:
+        model = None
+    return {**agent, "model": model} if model else agent
+
+
 class AgentTools:
     """Tool logic, independent of the MCP transport (tested directly)."""
 
@@ -78,17 +92,24 @@ class AgentTools:
     def _log(self, agent: dict, tool: str, args: dict) -> None:
         self.repo.audit(agent["case_id"], "mcp.call", f"agent:{agent['label']}",
                         {"tool": tool, "via": agent.get("via", "mcp"), "args": args})
+        # the call's arguments are tokens the model wrote (output)
+        metrics.record_usage(self.s.db, agent["case_id"], agent.get("id"), tool, 0, model=agent.get("model"),
+                             out_tokens=metrics.estimate_tokens({"name": tool, "input": args}))
 
     def refused(self, agent: dict, tool: str, err: Exception) -> None:
         self.repo.audit(agent["case_id"], "agent.refused", f"agent:{agent['label']}",
                         {"tool": tool, "via": agent.get("via", "mcp"), "reason": str(err)[:500]})
 
     def _out(self, agent: dict, tool: str, payload: Any) -> Any:
-        metrics.record_usage(self.s.db, agent["case_id"], agent["id"], tool, metrics.estimate_tokens(payload))
+        metrics.record_usage(self.s.db, agent["case_id"], agent["id"], tool, metrics.estimate_tokens(payload),
+                             model=agent.get("model"))
         return payload
 
-    def status(self, agent: dict) -> dict:
-        self._log(agent, "status", {})
+    def status(self, agent: dict, model: str | None = None) -> dict:
+        if model:
+            self.repo.set_agent_model(agent["id"], model, f"agent:{agent['label']}")
+            agent = {**agent, "model": model}
+        self._log(agent, "status", {"model": model} if model else {})
         case = self.repo.get_case(agent["case_id"])
         policy = self.engine.policy_for(case, None)
         conns = []
@@ -103,7 +124,7 @@ class AgentTools:
         return self._out(agent, "status", {
             "case": {"id": case["id"], "title": case["title"], "status": case["status"],
                      "approval_mode": case["approval_mode"]},
-            "agent": agent["label"], "connections": conns, "default_policy": policy.as_dict(),
+            "agent": agent["label"], "model_for_cost_estimates": agent.get("model"), "connections": conns, "default_policy": policy.as_dict(),
             "groups": len(self.repo.list_groups(case["id"])), "instructions": INSTRUCTIONS})
 
     def query(self, agent, connection, query, purpose, time_from=None, time_to=None, options=None, group_id=None):
@@ -179,7 +200,7 @@ def build(state):
         agent = state.repo.resolve_agent_key(_bearer(ctx.headers) or "")
         if agent is None:
             raise SwitchboardError("Invalid or revoked agent key.")
-        return agent
+        return _with_model(agent, ctx.headers)
 
     def safe(fn, *a, **kw):
         try:
@@ -195,8 +216,8 @@ def build(state):
         return server.tool(description=DESCRIPTIONS[fn.__name__])(fn)
 
     @tool
-    def status(ctx: Context) -> dict:
-        return safe(tools.status, agent_of(ctx))
+    def status(ctx: Context, model: str | None = None) -> dict:
+        return safe(tools.status, agent_of(ctx), model)
 
     @tool
     def query(ctx: Context, connection: str, query: str, purpose: str, time_from: str | None = None,
@@ -278,7 +299,7 @@ class RestApi:
 
     def _agent(self, request: Request) -> dict | None:
         agent = self.state.repo.resolve_agent_key(_bearer(request.headers) or "")
-        return {**agent, "via": "rest"} if agent else None
+        return {**_with_model(agent, request.headers), "via": "rest"} if agent else None
 
     async def index(self, request: Request) -> JSONResponse:
         if self._agent(request) is None:

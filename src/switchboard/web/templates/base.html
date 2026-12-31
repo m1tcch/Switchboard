@@ -15,6 +15,7 @@
   {% if csrf %}
   <nav>
     <a href="/">Dashboard</a>
+    <a href="/approvals"{% if waiting_total %} class="attention"{% endif %}>Approvals{% if waiting_total %} <span class="badge">{{ waiting_total }}</span>{% endif %}</a>
     <a href="/cases">Cases</a>
     <a href="/settings">Settings</a>
     <form method="post" action="/logout" class="inline">

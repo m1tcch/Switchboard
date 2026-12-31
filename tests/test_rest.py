@@ -101,3 +101,24 @@ def test_rest_cross_case_access_audited_as_refusal(api, state):
     assert r.status_code == 404
     recs = [x for x in state.auditor.for_case("CASE1").read_all() if x["action"] == "agent.refused"]
     assert recs and recs[-1]["details"]["tool"] == "get_query"
+
+
+def _usage(state, case="CASE1"):
+    return [dict(r) for r in state.db.conn.execute("SELECT tool, model, est_tokens, out_tokens FROM usage "
+                                                   "WHERE case_id=? ORDER BY id", (case,))]
+
+
+def test_reported_model_prices_every_call(api, state):
+    hdr = h(state)
+    r = api.post("/api/v1/status", json={"model": "claude-sonnet-5-6"}, headers=hdr)
+    assert r.status_code == 200, r.text
+    api.post("/api/v1/query", json={"connection": "c1", "query": "users", "purpose": "p"}, headers=hdr)
+    rows = _usage(state)
+    assert {u["model"] for u in rows} == {"claude-sonnet-5-6"}
+    assert any(u["out_tokens"] > 0 for u in rows if u["tool"] == "query")  # the call itself: model output
+    assert any(u["est_tokens"] > 0 for u in rows if u["tool"] in ("query", "get_query"))  # result: model input
+    key = state.repo.list_agent_keys("CASE1")[-1]
+    assert key["model"] == "claude-sonnet-5-6"
+    api.post("/api/v1/list_groups", json={}, headers={**hdr, "X-Switchboard-Model": "claude-haiku-5-5"})
+    assert _usage(state)[-1]["model"] == "claude-haiku-5-5"  # a header wins for that request
+    assert api.post("/api/v1/status", json={"model": "bad model id!"}, headers=hdr).status_code == 400
