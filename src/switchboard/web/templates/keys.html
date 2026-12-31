@@ -13,21 +13,24 @@
 </div>
 {% endif %}
 <table>
-  <thead><tr><th>Label</th><th>Created</th><th>Last used</th><th>Status</th><th></th></tr></thead>
+  <thead><tr><th>Label</th><th>Model</th><th>Created</th><th>Last used</th><th>Status</th><th></th></tr></thead>
   <tbody>
   {% for k in keys %}
-    <tr><td>{{ k.label }}</td><td>{{ k.created_at }}</td><td>{{ k.last_used_at or 'never' }}</td>
+    <tr><td>{{ k.label }}</td><td>{{ k.model or "not reported" }}</td><td>{{ k.created_at }}</td><td>{{ k.last_used_at or 'never' }}</td>
         <td>{{ 'revoked ' ~ k.revoked_at if k.revoked_at else 'active' }}</td>
         <td>{% if not k.revoked_at %}
           <form method="post" action="/cases/{{ case.id }}/keys/{{ k.id }}/revoke" class="inline">
             <input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Revoke</button></form>{% endif %}</td></tr>
-  {% else %}<tr><td colspan="5">No keys yet.</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="6">No keys yet.</td></tr>{% endfor %}
   </tbody>
 </table>
 <h2>New key</h2>
 <form method="post" action="/cases/{{ case.id }}/keys" class="grid">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <label for="label">Label</label><input id="label" name="label" placeholder="claude-code laptop" required>
+  <label for="model">Model (for cost estimates)</label>
+  <input id="model" name="model" list="models" placeholder="optional: the agent can also report it">
+  <datalist id="models">{% for m in models %}<option value="{{ m }}">{% endfor %}</datalist>
   <span></span><button>Create key</button>
 </form>
 {% endblock %}

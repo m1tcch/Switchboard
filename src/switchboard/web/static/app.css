@@ -52,3 +52,4 @@ fieldset.grid { display:grid; grid-template-columns: 14rem 1fr; gap:.5rem 1rem; 
 fieldset.grid legend { font-weight:600; padding:0 .3rem; }
 fieldset[hidden] { display:none; }
 .hint { margin:0; font-size:.85rem; }
+.prices input { width:100%; box-sizing:border-box; } .prices td { padding:.15rem .3rem; }
