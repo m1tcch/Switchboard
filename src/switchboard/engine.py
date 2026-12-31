@@ -26,26 +26,55 @@ TOOLS = ("query", "describe", "lookup")
 _HTTP = re.compile(r"HTTP (\d{3})")
 
 
-def rerun_advice(row, conn: dict | None) -> tuple[bool, str]:
-    """Can the analyst rerun this query as it is? Only when the error was not the query's fault."""
+def error_kind(e: BaseException) -> str:
+    """Why a query failed, decided from the exception when it happens (never from the text later):
+    auth (sign-in expired), guard (a Switchboard check refused it), query (the platform rejected the query
+    itself) or transient (network, timeout, platform busy, restart)."""
+    if isinstance(e, AuthRequired):
+        return "auth"
+    if isinstance(e, Refused):
+        return "guard"
+    m = _HTTP.search(str(e)[:200])  # connectors put "HTTP nnn" first, before any platform text
+    if m and 400 <= int(m.group(1)) < 500 and int(m.group(1)) not in (408, 429):
+        return "query"
+    return "transient"
+
+
+def _kind_from_text(err: str) -> str:
+    """Rows that failed before error_kind existed."""
+    low = err.lower()
+    if "sign in again" in low or "no credential" in low or "(401)" in low:
+        return "auth"
+    if "refused by" in low:
+        return "guard"
+    m = _HTTP.search(err)
+    return "query" if m and 400 <= int(m.group(1)) < 500 and int(m.group(1)) not in (408, 429) else "transient"
+
+
+def rerun_advice(row, conn: dict | None, rerun_as: list | None = None) -> tuple[bool, str]:
+    """Can the analyst rerun this query as it is? Only when the error was not the query's fault, once."""
     st, err, chk = row["status"], row["error"] or "", row["refusal_check"]
+    if st not in ("failed", "refused"):
+        return False, ""
+    if rerun_as:
+        return False, f"already rerun as {', '.join(rerun_as)}"
     signed_in = bool(conn) and conn["status"] == "ok"
     if st == "refused":
         if chk == "connection" and conn:
             return (True, "the connection is signed in now") if signed_in else \
                 (False, "sign in to the connection first, then rerun")
         return False, "Switchboard refused it by policy; the agent must change the query"
-    if st != "failed":
-        return False, ""
-    low = err.lower()
-    if "sign in again" in low or "no credential" in low or "(401)" in low:
+    kind = (row["error_kind"] if "error_kind" in row.keys() else None) or _kind_from_text(err)
+    if kind == "auth":
         return (True, "the connection is signed in again") if signed_in else \
             (False, "the sign-in had expired: sign in to the connection first, then rerun")
-    if "refused by" in low:
+    if kind == "guard":
         return False, "a Switchboard guard refused it while running; the agent must change the query"
-    m = _HTTP.search(err)
-    if m and 400 <= int(m.group(1)) < 500 and int(m.group(1)) not in (408, 429):
-        return False, f"the platform rejected the query itself (HTTP {m.group(1)}); the agent must fix it"
+    if kind == "query":
+        m = _HTTP.search(err)
+        return False, f"the platform rejected the query itself{f' (HTTP {m.group(1)})' if m else ''}; the agent must fix it"
+    if kind == "checks":
+        return False, "it failed in Switchboard's own checks before running; the agent must resubmit it"
     if not signed_in:
         return False, "sign in to the connection first, then rerun"
     return True, "temporary error (timeout, network, platform busy or restart): safe to run again"
@@ -180,7 +209,7 @@ class Engine:
                                               "reason": e.reason})
         except Exception as e:  # never leave a row stuck in 'checking'
             err = f"{type(e).__name__}: {e}"[:500]
-            self._update(case_id, qid, status="failed", error=err, finished_at=utcnow())
+            self._update(case_id, qid, status="failed", error=err, error_kind="checks", finished_at=utcnow())
             self._audit(case_id, "query.failed", actor, {**base, "error": err, "stage": "checks"})
             return self._respond(agent, qid, {"status": "failed", "query_id": qid, "error": err})
         tf, tt = tr.iso() if tr else (None, None)
@@ -290,7 +319,8 @@ class Engine:
         """Run a failed query again, unchanged (same text, options and time window). Returns the new query id."""
         r = self._row(case_id, qid)
         conn = self.repo.get_connection_by_id(r["connection_id"]) if r["connection_id"] is not None else None
-        can, why = rerun_advice(r, conn)
+        done = [x[0] for x in self.db.conn.execute("SELECT id FROM query WHERE case_id=? AND rerun_of=?", (case_id, qid))]
+        can, why = rerun_advice(r, conn, done)
         if not can:
             raise SwitchboardError(f"{qid} cannot be rerun: {why}.")
         key = self.db.conn.execute("SELECT label FROM agent_key WHERE id=?", (r["agent_key_id"],)).fetchone()
@@ -325,7 +355,7 @@ class Engine:
             case = self.repo.get_case(case_id)
             lim = self._limiter(conn, self.policy_for(case, conn))
         except Exception as e:
-            self._fail(case_id, qid, f"could not start: {e}")
+            self._fail(case_id, qid, f"could not start: {e}", error_kind="transient")
             return
         lim.acquire()
         try:
@@ -353,7 +383,7 @@ class Engine:
                 result = connector.lookup(ctx, r["query_text"], options)
         except Exception as e:  # every failure ends the query cleanly and is audited
             msg = str(e) if isinstance(e, SwitchboardError) else f"{type(e).__name__}: {e}"
-            self._fail(case_id, qid, msg[:4000], http_calls=ctx.http_calls,
+            self._fail(case_id, qid, msg[:4000], error_kind=error_kind(e), http_calls=ctx.http_calls,
                        duration_ms=int((time.monotonic() - t0) * 1000))
             return
         doc = {"query_id": qid, "connection": conn["name"], "platform": conn["platform"],
@@ -371,7 +401,8 @@ class Engine:
 
     def _fail(self, case_id: str, qid: str, error: str, **fields) -> None:
         self._update(case_id, qid, status="failed", error=error, finished_at=utcnow(), **fields)
-        self._audit(case_id, "query.failed", "system", {"query_id": qid, "error": error})
+        self._audit(case_id, "query.failed", "system", {"query_id": qid, "error": error,
+                                                         "error_kind": fields.get("error_kind")})
 
     def wait(self, case_id: str, qid: str, timeout: float) -> None:
         with self._lock:
