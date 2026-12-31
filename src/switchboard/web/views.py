@@ -179,9 +179,13 @@ class Views:
     # ------------------------------------------------------------------ queries
     def _with_advice(self, cid: str, queries: list[dict]) -> list[dict]:
         conns = {c["id"]: c for c in self.repo.list_connections(cid)}
+        reruns: dict[str, list] = {}
+        for orig, new in self.s.db.conn.execute("SELECT rerun_of, id FROM query WHERE case_id=? AND rerun_of IS NOT NULL "
+                                              "ORDER BY id", (cid,)):
+            reruns.setdefault(orig, []).append(new)
         for q in queries:
             if q["status"] in ("failed", "refused"):
-                q["can_rerun"], q["rerun_why"] = rerun_advice(q, conns.get(q["connection_id"]))
+                q["can_rerun"], q["rerun_why"] = rerun_advice(q, conns.get(q["connection_id"]), reruns.get(q["id"]))
         return queries
 
     async def queries(self, request: Request) -> Response:

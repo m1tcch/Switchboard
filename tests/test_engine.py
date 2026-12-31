@@ -326,3 +326,75 @@ def test_rerun_keeps_requested_window_when_first_run_never_resolved_it(parts, mo
     a, b = eng.query_view("CASE1", new)["time_range"]
     span = datetime.fromisoformat(b.replace("Z", "+00:00")) - datetime.fromisoformat(a.replace("Z", "+00:00"))
     assert span.days == 20  # the agent's -20d, not the 24h default
+
+
+def _raise(msg):
+    from switchboard.util import SwitchboardError
+
+    def handler(request):
+        raise SwitchboardError(msg)
+    return handler
+
+
+def test_rerun_advice_ignores_platform_text_that_echoes_sign_in_words(parts, monkeypatch):
+    from switchboard.engine import rerun_advice
+    # a syntax error whose message quotes the query; the words inside must not make it look like a sign-in problem
+    eng, agent, _ = make(parts, monkeypatch, handler=_raise(
+        'Stub returned HTTP 400: unknown token near "sign in again (401) refused by guard"'))
+    out = eng.submit(agent, "c1", "users", "who")
+    row = eng._row("CASE1", out["query_id"])
+    assert row["error_kind"] == "query"
+    can, why = rerun_advice(row, parts.repo.get_connection("CASE1", "c1"))
+    assert not can and "agent" in why
+
+
+def test_failures_are_classified_when_they_happen(parts, monkeypatch):
+    eng, agent, _ = make(parts, monkeypatch, handler=_flaky(lambda: httpx.Response(401, json={})))
+    auth = eng.submit(agent, "c1", "users", "who")
+    assert eng._row("CASE1", auth["query_id"])["error_kind"] == "auth"
+
+
+def test_old_rows_without_a_kind_still_get_advice(parts, monkeypatch):
+    from switchboard.engine import rerun_advice
+    conn = {"status": "ok"}
+    row = {"status": "failed", "error": "Network error contacting c1: ConnectError", "refusal_check": None,
+           "error_kind": None}
+    assert rerun_advice(row, conn)[0]
+    assert not rerun_advice({**row, "error": "Stub returned HTTP 400: bad"}, conn)[0]
+
+
+def test_a_failed_query_is_rerun_once(parts, monkeypatch):
+    from switchboard.engine import rerun_advice
+    from switchboard.util import SwitchboardError
+
+    def down():
+        raise httpx.ConnectError("unreachable")
+    eng, agent, _ = make(parts, monkeypatch, handler=_flaky(down))
+    first = eng.submit(agent, "c1", "users", "who")
+    new = eng.rerun("CASE1", first["query_id"], "admin")
+    eng.wait("CASE1", new, 5)
+    row = eng._row("CASE1", first["query_id"])
+    can, why = rerun_advice(row, parts.repo.get_connection("CASE1", "c1"), rerun_as=[new])
+    assert not can and new in why
+    with pytest.raises(SwitchboardError, match="already rerun"):
+        eng.rerun("CASE1", first["query_id"], "admin")
+
+
+def test_platform_busy_is_retried_before_failing(parts, monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append(1)
+        if len(seen) < 3:
+            return httpx.Response(429, headers={"Retry-After": "0"}, json={})
+        return httpx.Response(200, json={"rows": [{"ok": 1}]})
+    eng, agent, _ = make(parts, monkeypatch, handler=handler)
+    out = eng.submit(agent, "c1", "users", "who")
+    assert out["status"] == "succeeded" and len(seen) == 3
+
+    seen.clear()
+    eng2, agent2, _ = make(parts, monkeypatch, handler=lambda r: (seen.append(1), httpx.Response(
+        503, headers={"Retry-After": "0"}, json={}))[1], case="CASE2")
+    out = eng2.submit(agent2, "c1", "users", "who")
+    assert out["status"] == "failed" and len(seen) == 3  # first try + 2 retries, then it gives up
+    assert eng2._row("CASE2", out["query_id"])["error_kind"] == "transient"
