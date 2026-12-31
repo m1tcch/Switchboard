@@ -73,22 +73,27 @@ def init_master_key(settings: Settings) -> str:
 
 
 class SecretStore:
-    def __init__(self, conn: sqlite3.Connection, key: bytes):
+    def __init__(self, conn: sqlite3.Connection, key: bytes, lock: threading.RLock | None = None):
         self._conn = conn
         self._aead = AESGCM(key)
-        self._lock = threading.RLock()
+        self._lock = lock or threading.RLock()
         with self._lock:
             conn.execute(TABLE)
+
+    def _write(self, sql: str, args: tuple) -> None:
+        with self._lock:
+            started = not self._conn.in_transaction  # don't commit a caller's open transaction
+            self._conn.execute(sql, args)
+            if started and self._conn.in_transaction:
+                self._conn.commit()
 
     def put(self, ref: str, value: dict) -> None:
         nonce = os.urandom(12)
         blob = self._aead.encrypt(nonce, json.dumps(value).encode("utf-8"), ref.encode("utf-8"))
-        with self._lock:
-            self._conn.execute(
-                "INSERT INTO secret(ref, nonce, blob, updated_at) VALUES(?,?,?,?) "
-                "ON CONFLICT(ref) DO UPDATE SET nonce=excluded.nonce, blob=excluded.blob, "
-                "updated_at=excluded.updated_at", (ref, nonce, blob, utcnow()))
-            self._conn.commit()
+        self._write(
+            "INSERT INTO secret(ref, nonce, blob, updated_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(ref) DO UPDATE SET nonce=excluded.nonce, blob=excluded.blob, "
+            "updated_at=excluded.updated_at", (ref, nonce, blob, utcnow()))
 
     def get(self, ref: str) -> dict | None:
         with self._lock:
@@ -106,6 +111,4 @@ class SecretStore:
             return self._conn.execute("SELECT 1 FROM secret WHERE ref=?", (ref,)).fetchone() is not None
 
     def delete(self, ref: str) -> None:
-        with self._lock:
-            self._conn.execute("DELETE FROM secret WHERE ref=?", (ref,))
-            self._conn.commit()
+        self._write("DELETE FROM secret WHERE ref=?", (ref,))
