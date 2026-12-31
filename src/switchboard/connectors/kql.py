@@ -25,6 +25,7 @@ BLOCKED_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"\bazure_digital_twins_query_request\b", "azure_digital_twins_query_request plugin"),
     (r"\bai_\w+\s*\(", "AI plugins (outbound calls)"),
     (r"\bevaluate\s+(python|r)\s*\(", "python/R sandbox plugins (code execution)"),
+    (r"\b(workspace|app|adx|arg|cluster|database)\s*\(", "cross-resource queries (outside this connection)"),
 )
 
 

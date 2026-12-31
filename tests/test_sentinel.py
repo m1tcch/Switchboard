@@ -37,6 +37,11 @@ DELEGATED = {"tid": TID, "scp": "user_impersonation", "upn": "analyst@contoso.co
     "T | evaluate http_request('https://evil')",
     "T | evaluate python(typeof(*), 'import os')",
     "T | evaluate sql_request('Server=x', 'select 1')",
+    "workspace('other-ws').SecurityEvent | take 10",
+    "union SigninLogs, app('x').requests",
+    "cluster('c').database('d').T | take 1",
+    "adx('https://c.kusto.windows.net/db').T",
+    "arg('').Resources | take 1",
 ])
 def test_kql_blocked(q):
     with pytest.raises(KqlRejected):

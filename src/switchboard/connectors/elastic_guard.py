@@ -109,6 +109,18 @@ def _check_body(path: str, body: Any) -> None:
         raise ReadOnlyViolation(f"Body key(s) {sorted(extra)} not permitted on {path}.")
     if path == "/_query":
         _check_esql(str(body.get("query", "")))
+    for key in ("aggs", "aggregations"):
+        _check_aggs(body.get(key))
+
+
+def _check_aggs(aggs: Any) -> None:
+    # a global aggregation ignores the query, and with it the time range Switchboard injects
+    for spec in (aggs or {}).values() if isinstance(aggs, dict) else ():
+        if isinstance(spec, dict):
+            if "global" in spec:
+                raise ReadOnlyViolation("global aggregations are not allowed: they ignore the time range.")
+            _check_aggs(spec.get("aggs"))
+            _check_aggs(spec.get("aggregations"))
 
 
 _ESQL_SOURCE_CMDS = ("from", "row", "show", "ts")
