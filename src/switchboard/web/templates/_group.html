@@ -1,0 +1,27 @@
+<details class="group" open>
+  <summary><strong>{{ g.name }}</strong> <small>{{ g.kind }} · {{ g.id }}{% if g.kind == 'hypothesis' %} · {{ g.status }}{% endif %}
+    · {{ g.queries|length }} queries, {{ g.findings|length }} findings</small></summary>
+  {% if g.description %}<p class="meta">{{ g.description }}</p>{% endif %}
+  <details><summary>Edit group</summary>
+    <form method="post" action="/cases/{{ case.id }}/groups/{{ g.id }}" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="rename">
+      <input name="name" value="{{ g.name }}" aria-label="Name" style="width:14rem"><button class="secondary">Rename</button></form>
+    <form method="post" action="/cases/{{ case.id }}/groups/{{ g.id }}" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="move">
+      <select name="parent_id" aria-label="Move under"><option value="">top level</option>
+        {% for o in all_groups if o.id != g.id %}<option value="{{ o.id }}" {% if o.id == g.parent_id %}selected{% endif %}>{{ o.id }} {{ o.name }}</option>{% endfor %}</select>
+      <button class="secondary">Move</button></form>
+    <form method="post" action="/cases/{{ case.id }}/groups/{{ g.id }}" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="merge">
+      <select name="into" aria-label="Merge into">{% for o in all_groups if o.id != g.id %}<option value="{{ o.id }}">{{ o.id }} {{ o.name }}</option>{% endfor %}</select>
+      <button class="secondary">Merge into</button></form>
+    {% if g.kind == 'hypothesis' %}
+    <form method="post" action="/cases/{{ case.id }}/groups/{{ g.id }}" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="status">
+      <select name="status" aria-label="Hypothesis status">{% for s in hyp_statuses %}<option {% if s == g.status %}selected{% endif %}>{{ s }}</option>{% endfor %}</select>
+      <button class="secondary">Set status</button></form>
+    {% endif %}
+  </details>
+  {% set node = g %}{% include "_items.html" %}
+  {% for child in g.children %}{% with g = child %}{% include "_group.html" %}{% endwith %}{% endfor %}
+</details>

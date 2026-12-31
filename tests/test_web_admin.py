@@ -152,3 +152,13 @@ def test_password_rules(state):
     with pytest.raises(SwitchboardError):
         webauth.set_admin_password(state, "short")
     assert webauth.check_admin_password(state, PW) and not webauth.check_admin_password(state, PW + "x")
+
+
+def test_settings_cost_model(client, state):
+    csrf = login(client)
+    r = client.post("/settings", data={"csrf": csrf, "policy": "{}", "cost_model": "m2",
+                                       "model_prices": '{"m1": {"input_per_mtok": 1}, "m2": {"input_per_mtok": 2}}'})
+    assert r.status_code == 303 and state.repo.get_setting("cost_model") == "m2"
+    r = client.post("/settings", data={"csrf": csrf, "policy": "{}", "cost_model": "nope",
+                                       "model_prices": '{"m1": {"input_per_mtok": 1}}'})
+    assert r.status_code == 400
