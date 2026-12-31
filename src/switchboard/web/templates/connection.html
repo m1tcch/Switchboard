@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}{{ conn.name }}{% endblock %}
+{% block body %}
+<p><a href="/cases/{{ case.id }}">← {{ case.id }}</a></p>
+<h1>{{ conn.name }} <small>{{ conn.platform }}</small></h1>
+<p>Status: <span class="status s-{{ conn.status }}">{{ conn.status }}</span> {{ conn.status_detail or '' }}</p>
+{% if conn.credential %}
+<p class="meta">Credential: {{ conn.credential.method }}, saved {{ conn.credential.obtained_at }}
+  {% if conn.credential.expires_at %}, expires {{ conn.credential.expires_at }}{% endif %}. The secret is never shown.</p>
+{% endif %}
+
+{% if pending %}
+<div class="callout" role="status">
+  <h2>Sign-in in progress: {{ pending.status }}</h2>
+  {% if pending.user_code %}
+    <p>Open <a href="{{ pending.verification_uri }}" target="_blank" rel="noopener noreferrer">{{ pending.verification_uri }}</a>
+       and enter the code <strong class="code">{{ pending.user_code }}</strong>.</p>
+    <p class="meta">{{ pending.message }}</p>
+  {% endif %}
+  {% if pending.error %}<p class="error">{{ pending.error }}</p>{% endif %}
+  <p><a href="">Refresh</a></p>
+</div>
+{% endif %}
+
+<h2>Sign in</h2>
+{% for method, flds in fields.items() %}
+<form method="post" action="/cases/{{ case.id }}/connections/{{ conn.name }}/credential" class="grid" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="method" value="{{ method }}">
+  <h3 class="span">{{ method }}{% if method == conn.auth_method %} (current){% endif %}</h3>
+  {% for f in flds %}
+    <label for="{{ method }}-{{ f.name }}">{{ f.label }}</label>
+    {% if f.multiline %}
+      <textarea id="{{ method }}-{{ f.name }}" name="{{ f.name }}" rows="3"></textarea>
+    {% else %}
+      <input id="{{ method }}-{{ f.name }}" name="{{ f.name }}" type="{{ 'password' if f.secret else 'text' }}" autocomplete="off">
+    {% endif %}
+  {% endfor %}
+  <span></span><button>{{ 'Start sign-in' if not flds else 'Save and check' }}</button>
+</form>
+{% endfor %}
+{% if conn.credential %}
+<form method="post" action="/cases/{{ case.id }}/connections/{{ conn.name }}/credential/delete" class="inline">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Delete credential</button>
+</form>
+<form method="post" action="/cases/{{ case.id }}/connections/{{ conn.name }}/probe" class="inline">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><button>Check credential again</button>
+</form>
+{% endif %}
+
+{% if probe_json %}
+<h2>Credential check</h2>
+<p>Could this credential change data on the platform?
+  <strong>{{ {True: 'Yes. Switchboard still blocks every write, but ask for a read-only account.', False: 'No.', None: 'Unknown.'}[conn.probe.write_capable] }}</strong>
+  {% if conn.probe.identity %}Signed in as <strong>{{ conn.probe.identity }}</strong>.{% endif %}</p>
+<details><summary>Details</summary><pre>{{ probe_json }}</pre></details>
+{% endif %}
+
+<h2>Settings</h2>
+<form method="post" action="/cases/{{ case.id }}/connections/{{ conn.name }}" class="grid">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="config">Config (JSON)</label><textarea id="config" name="config" rows="8">{{ config_json }}</textarea>
+  <label for="ua">User-Agent</label><input id="ua" name="user_agent" value="{{ conn.caller.user_agent or '' }}" placeholder="{{ default_ua }}">
+  <label for="ch">Send Chrome client hints</label>
+  <select id="ch" name="client_hints"><option value="on" {% if conn.caller.client_hints != False %}selected{% endif %}>yes</option>
+    <option value="off" {% if conn.caller.client_hints == False %}selected{% endif %}>no</option></select>
+  <label for="xh">Extra headers (JSON)</label><textarea id="xh" name="extra_headers" rows="3">{{ extra_headers_json }}</textarea>
+  <label for="pol">Time policy override (JSON)</label><textarea id="pol" name="policy" rows="3">{{ policy_json }}</textarea>
+  <label for="am">Approval override</label>
+  <select id="am" name="approval_mode"><option value="" {% if not conn.approval_mode %}selected{% endif %}>use the case setting</option>
+    {% for m in approval_modes %}<option {% if m == conn.approval_mode %}selected{% endif %}>{{ m }}</option>{% endfor %}</select>
+  <span></span><button>Save settings</button>
+</form>
+<h2>Query language</h2>
+<p>{{ connector.languages }}</p>
+{% endblock %}
