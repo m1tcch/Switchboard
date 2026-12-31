@@ -12,6 +12,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
 from .. import metrics
+from ..engine import rerun_advice
 from ..cases import HYPOTHESIS_STATUSES
 from ..util import NotFound, SwitchboardError, utcnow
 from . import charts
@@ -77,15 +78,28 @@ class Views:
         return JSONResponse({"records": log.read_all(verify=False)[-50:][::-1]})
 
     # ------------------------------------------------------------------ approvals
-    async def approvals(self, request: Request) -> Response:
-        cid = request.path_params["cid"]
-        pending = self.s.engine.pending(cid)
+    def _pending_by_batch(self, cid: str) -> tuple[dict, dict]:
         batches: dict = {}
-        for q in pending:
+        for q in self.s.engine.pending(cid):
             batches.setdefault(q["batch_id"], []).append(q)
         purposes = {r[0]: r[1] for r in self.s.db.conn.execute("SELECT id, purpose FROM batch WHERE case_id=?", (cid,))}
+        return batches, purposes
+
+    async def approvals(self, request: Request) -> Response:
+        cid = request.path_params["cid"]
+        batches, purposes = self._pending_by_batch(cid)
         return self.w.render(request, "approvals.html", {"case": self.repo.get_case(cid), "batches": batches,
                                                          "purposes": purposes})
+
+    async def inbox(self, request: Request) -> Response:
+        items = []
+        for case in self.repo.list_cases():
+            if case["status"] != "open":
+                continue
+            batches, purposes = self._pending_by_batch(case["id"])
+            if batches:
+                items.append({"case": case, "batches": batches, "purposes": purposes})
+        return self.w.render(request, "inbox.html", {"cases": items})
 
     async def decide(self, request: Request, form) -> Response:
         cid = request.path_params["cid"]
@@ -93,7 +107,11 @@ class Views:
         action = form.get("action")
         ids = [i for i in form.getlist("ids") if i]
         note = (form.get("note") or "").strip()
-        if action in ("approve", "reject"):
+        if action == "approve_all":
+            ids = [q["id"] for q in self.s.engine.pending(cid)]
+            if ids:
+                self.s.engine.approve(cid, ids, ACTOR)
+        elif action in ("approve", "reject"):
             if not ids:
                 raise SwitchboardError("Select at least one query.")
             (self.s.engine.approve(cid, ids, ACTOR) if action == "approve"
@@ -102,9 +120,18 @@ class Views:
             self.s.engine.decide_batch(cid, form.get("batch_id") or "", action == "approve_batch", ACTOR, note)
         else:
             raise SwitchboardError("Unknown action.")
-        return RedirectResponse(f"/cases/{cid}/approvals", 303)
+        nxt = form.get("next") or ""
+        local = nxt.startswith("/") and not nxt.startswith("//") and "\\" not in nxt
+        return RedirectResponse(nxt if local else f"/cases/{cid}/approvals", 303)
 
     # ------------------------------------------------------------------ queries
+    def _with_advice(self, cid: str, queries: list[dict]) -> list[dict]:
+        conns = {c["id"]: c for c in self.repo.list_connections(cid)}
+        for q in queries:
+            if q["status"] in ("failed", "refused"):
+                q["can_rerun"], q["rerun_why"] = rerun_advice(q, conns.get(q["connection_id"]))
+        return queries
+
     async def queries(self, request: Request) -> Response:
         cid = request.path_params["cid"]
         p = request.query_params
@@ -112,7 +139,19 @@ class Views:
         return self.w.render(request, "queries.html", {
             "case": self.repo.get_case(cid), "f": f, "statuses": STATUS_KEYS + ["checking"],
             "connections": self.repo.list_connections(cid), "groups": self.repo.list_groups(cid),
-            "queries": self._queries(cid, f["status"], f["connection"], f["group"], f["text"])})
+            "queries": self._with_advice(cid, self._queries(cid, f["status"], f["connection"], f["group"], f["text"]))})
+
+    async def rerun(self, request: Request, form) -> Response:
+        cid = request.path_params["cid"]
+        if "qid" in request.path_params:
+            new = self.s.engine.rerun(cid, request.path_params["qid"], ACTOR)
+            return RedirectResponse(f"/cases/{cid}/queries/{new}", 303)
+        ids = [i for i in form.getlist("ids") if i]
+        if not ids:
+            raise SwitchboardError("Select at least one query to rerun.")
+        for qid in ids:
+            self.s.engine.rerun(cid, qid, ACTOR)
+        return RedirectResponse(f"/cases/{cid}/queries", 303)
 
     def _query_row(self, cid: str, qid: str) -> dict:
         rows = [q for q in self._queries(cid, limit=1_000_000) if q["id"] == qid]
@@ -122,7 +161,7 @@ class Views:
 
     async def query(self, request: Request) -> Response:
         cid, qid = request.path_params["cid"], request.path_params["qid"]
-        q = self._query_row(cid, qid)
+        q = self._with_advice(cid, [self._query_row(cid, qid)])[0]
         trail = [r for r in self.s.auditor.for_case(cid).read_all(verify=False)
                  if (r.get("details") or {}).get("query_id") == qid
                  or qid in ((r.get("details") or {}).get("query_ids") or [])]
@@ -236,11 +275,14 @@ class Views:
         return [
             Route("/", p(self.dashboard), methods=["GET"]),
             Route("/api/activity", p(self.activity), methods=["GET"]),
+            Route("/approvals", p(self.inbox), methods=["GET"]),
             Route("/cases/{cid}/approvals", p(self.approvals), methods=["GET"]),
             Route("/cases/{cid}/approvals", p(self.decide, True), methods=["POST"]),
             Route("/cases/{cid}/queries", p(self.queries), methods=["GET"]),
             Route("/cases/{cid}/history", lambda r: RedirectResponse(f"/cases/{r.path_params['cid']}/queries", 303)),
+            Route("/cases/{cid}/queries/rerun", p(self.rerun, True), methods=["POST"]),
             Route("/cases/{cid}/queries/{qid}", p(self.query), methods=["GET"]),
+            Route("/cases/{cid}/queries/{qid}/rerun", p(self.rerun, True), methods=["POST"]),
             Route("/cases/{cid}/queries/{qid}/evidence", p(self.evidence), methods=["GET"]),
             Route("/cases/{cid}/queries/{qid}/move", p(self.move_query, True), methods=["POST"]),
             Route("/cases/{cid}/groups", p(self.groups), methods=["GET"]),

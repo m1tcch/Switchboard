@@ -53,3 +53,5 @@ fieldset.grid legend { font-weight:600; padding:0 .3rem; }
 fieldset[hidden] { display:none; }
 .hint { margin:0; font-size:.85rem; }
 .prices input { width:100%; box-sizing:border-box; } .prices td { padding:.15rem .3rem; }
+.badge { display:inline-block; min-width:1.2em; padding:0 .35em; border-radius:999px; background:#b3261e; color:#fff; font-size:.8em; text-align:center; }
+nav a.attention { font-weight:600; }

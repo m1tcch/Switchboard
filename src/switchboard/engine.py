@@ -7,6 +7,7 @@ stored as a query with status `refused` and the failing check, and audited.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from collections import deque
@@ -20,6 +21,34 @@ from .util import AuthRequired, NotFound, Refused, SwitchboardError, canonical_j
 
 QUERY_TIMEOUT_SECONDS = 900
 TOOLS = ("query", "describe", "lookup")
+
+
+_HTTP = re.compile(r"HTTP (\d{3})")
+
+
+def rerun_advice(row, conn: dict | None) -> tuple[bool, str]:
+    """Can the analyst rerun this query as it is? Only when the error was not the query's fault."""
+    st, err, chk = row["status"], row["error"] or "", row["refusal_check"]
+    signed_in = bool(conn) and conn["status"] == "ok"
+    if st == "refused":
+        if chk == "connection" and conn:
+            return (True, "the connection is signed in now") if signed_in else \
+                (False, "sign in to the connection first, then rerun")
+        return False, "Switchboard refused it by policy; the agent must change the query"
+    if st != "failed":
+        return False, ""
+    low = err.lower()
+    if "sign in again" in low or "no credential" in low or "(401)" in low:
+        return (True, "the connection is signed in again") if signed_in else \
+            (False, "the sign-in had expired: sign in to the connection first, then rerun")
+    if "refused by" in low:
+        return False, "a Switchboard guard refused it while running; the agent must change the query"
+    m = _HTTP.search(err)
+    if m and 400 <= int(m.group(1)) < 500 and int(m.group(1)) not in (408, 429):
+        return False, f"the platform rejected the query itself (HTTP {m.group(1)}); the agent must fix it"
+    if not signed_in:
+        return False, "sign in to the connection first, then rerun"
+    return True, "temporary error (timeout, network, platform busy or restart): safe to run again"
 
 
 def _j(v):
@@ -81,7 +110,7 @@ class Engine:
 
     @staticmethod
     def actor(agent: dict) -> str:
-        return f"agent:{agent['label']}"
+        return agent.get("admin") or f"agent:{agent['label']}"
 
     def _row(self, case_id: str, qid: str):
         r = self.db.conn.execute("SELECT * FROM query WHERE case_id=? AND id=?", (case_id, qid)).fetchone()
@@ -100,9 +129,11 @@ class Engine:
     # ------------------------------------------------------------------ submit
     def submit(self, agent: dict, connection: str, query: str, purpose: str, time_from: str | None = None,
                time_to: str | None = None, options: dict | None = None, group_id: str | None = None,
-               tool: str = "query", batch_id: str | None = None, _dispatch: bool = True) -> dict:
+               tool: str = "query", batch_id: str | None = None, _dispatch: bool = True,
+               rerun_of: str | None = None) -> dict:
         case_id = agent["case_id"]
         actor = self.actor(agent)
+        approved_by = agent.get("admin")  # an analyst rerun is its own approval
         options = dict(options or {})
         if tool not in TOOLS:
             raise SwitchboardError(f"tool must be one of {TOOLS}")
@@ -110,8 +141,9 @@ class Engine:
         with self.db.tx() as c:
             qid = next_id(c, case_id, "Q", 6)
             c.execute("INSERT INTO query(id, case_id, agent_key_id, tool, query_text, options_json, purpose, "
-                      "group_id, batch_id, status, created_at) VALUES(?,?,?,?,?,?,?,?,?, 'checking', ?)",
-                      (qid, case_id, agent.get("id"), tool, query, _j(options), purpose, None, batch_id, utcnow()))
+                      "group_id, batch_id, status, created_at, rerun_of) VALUES(?,?,?,?,?,?,?,?,?, 'checking', ?, ?)",
+                      (qid, case_id, agent.get("id"), tool, query, _j(options), purpose, None, batch_id, utcnow(),
+                       rerun_of))
         base = {"query_id": qid, "tool": tool, "connection": connection, "query": query, "options": options,
                 "purpose": purpose, "group_id": group_id, "batch_id": batch_id}
         conn = None
@@ -160,13 +192,14 @@ class Engine:
                 costly = bool(connector.is_costly(self.gateway.context(conn, qid, actor=actor), query, options))
             except Exception as e:  # cost check must never block or crash a query
                 self._audit(case_id, "query.cost_check_failed", "system", {"query_id": qid, "error": str(e)[:300]})
-        needs_approval = mode != "auto" or costly
+        needs_approval = (mode != "auto" or costly) and not approved_by
         if needs_approval and mode == "batch" and batch_id is None:
             batch_id = self._new_batch(case_id, purpose, group_id, actor)
             self._update(case_id, qid, batch_id=batch_id)
             base["batch_id"] = batch_id
         state = "pending_approval" if needs_approval else "queued"
-        self._update(case_id, qid, status=state, approval_state="pending" if needs_approval else "auto")
+        self._update(case_id, qid, status=state, approved_by=approved_by,
+                     approval_state="pending" if needs_approval else ("approved" if approved_by else "auto"))
         self._audit(case_id, "query.requested", actor,
                     {**base, "batch_id": batch_id, "time_range": [tf, tt] if tr else None, "approval_mode": mode,
                      "costly": costly, "status": state})
@@ -251,6 +284,24 @@ class Engine:
         self._audit(case_id, "batch.approved" if approve else "batch.rejected", actor,
                     {"batch_id": batch_id, "query_ids": ids, "note": note})
         (self.approve(case_id, ids, actor) if approve else self.reject(case_id, ids, actor, note))
+
+    def rerun(self, case_id: str, qid: str, actor: str) -> str:
+        """Run a failed query again, unchanged (same text, options and time window). Returns the new query id."""
+        r = self._row(case_id, qid)
+        conn = self.repo.get_connection_by_id(r["connection_id"]) if r["connection_id"] is not None else None
+        can, why = rerun_advice(r, conn)
+        if not can:
+            raise SwitchboardError(f"{qid} cannot be rerun: {why}.")
+        key = self.db.conn.execute("SELECT label FROM agent_key WHERE id=?", (r["agent_key_id"],)).fetchone()
+        who = {"case_id": case_id, "id": r["agent_key_id"], "label": key[0] if key else "agent", "admin": actor}
+        out = self.submit(who, conn["name"], r["query_text"], r["purpose"], r["time_from"], r["time_to"],
+                          json.loads(r["options_json"] or "{}"), r["group_id"], r["tool"], _dispatch=False,
+                          rerun_of=qid)
+        self._audit(case_id, "query.rerun", actor, {"query_id": qid, "new_query_id": out["query_id"],
+                                                    "status": out["status"]})
+        if out["status"] == "queued":
+            self._dispatch(case_id, out["query_id"])
+        return out["query_id"]
 
     def pending(self, case_id: str) -> list[dict]:
         return [dict(r) for r in self.db.conn.execute(
@@ -351,6 +402,12 @@ class Engine:
             "query_id": qid, "status": r["status"], "connection": conn_name, "tool": r["tool"],
             "purpose": r["purpose"], "group_id": r["group_id"], "batch_id": r["batch_id"],
             "time_range": [r["time_from"], r["time_to"]] if r["time_from"] else None}
+        if r["rerun_of"]:
+            view["rerun_of"] = r["rerun_of"]
+        reruns = [x[0] for x in self.db.conn.execute("SELECT id FROM query WHERE case_id=? AND rerun_of=? ORDER BY id",
+                                                     (case_id, qid))]
+        if reruns:
+            view["rerun_as"] = reruns
         if r["status"] == "succeeded":
             doc = self.evidence.load(case_id, r["evidence_sha256"])
             rows = doc["rows"]
@@ -372,6 +429,8 @@ class Engine:
         return view
 
     def _respond(self, agent: dict, qid: str | None, payload: dict, tool: str = "query") -> dict:
+        if agent.get("admin"):
+            return payload  # nothing went to the agent: no token usage
         if payload.get("status") in ("running", "queued") and "message" not in payload:
             payload["message"] = "Still running. Call get_query later to collect the result."
         payload["est_tokens"] = 0

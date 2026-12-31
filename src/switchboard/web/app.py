@@ -42,8 +42,11 @@ class Web:
     # ------------------------------------------------------------------ plumbing
     def render(self, request: Request, name: str, ctx: dict | None = None, status: int = 200) -> Response:
         sess = getattr(request.state, "session", None)
+        waiting = self.s.db.conn.execute(
+            "SELECT COUNT(*) FROM query q JOIN case_ c ON c.id=q.case_id "
+            "WHERE q.status='pending_approval' AND c.status='open'").fetchone()[0] if sess else 0
         base = {"csrf": sess["csrf"] if sess else None, "platforms": connectors.platforms(),
-                "approval_modes": APPROVAL_MODES}
+                "approval_modes": APPROVAL_MODES, "waiting_total": waiting}
         return self.templates.TemplateResponse(request, name, {**base, **(ctx or {})}, status_code=status)
 
     def error(self, request: Request, message: str, status: int = 400) -> Response:
