@@ -84,6 +84,11 @@ class FakeSplunk:
     'index=main | eval note="earliest=-1y | collect"',
     "index=main [search index=dns query=evil.example | fields src]",
     "index=main | stats latest(_time) as latest by host",
+    "index=main ``` look at logons ``` | stats count by user | sort - count | head 20",
+    'index=main | rex field=_raw "user=(?<user>\\w+)" | table _time user',
+    "| inputlookup assets.csv | search priority=high",
+    "index=main | lookup assets ip as src OUTPUT owner",
+    "| metadata type=sourcetypes index=main",
 ])
 def test_guard_allows_reads(spl):
     splunk.check_spl(spl)
@@ -101,6 +106,16 @@ def test_guard_allows_reads(spl):
     "index=main earliest=-1y",
     "index=main | tstats count where index=x latest=now",
     "index=main | dbxquery query=\"drop table x\"",
+    # reviewer findings: searches hidden in strings, comments, unknown commands, deprecated time modifiers
+    'index=main | map search="| outputlookup evil.csv"',
+    'index=main | map search="search * | sendemail to=x@evil.example"',
+    "| from savedsearch:nightly",
+    "index=main | outputtelemetry input=x",
+    "index=main | ldapmodify",
+    'index=main ``` " ``` | outputlookup evil.csv | eval a="x"',
+    'index=main | eval a="unbalanced',
+    "index=main daysago=3650",
+    "index=main | loadjob savedsearch=admin:search:nightly",
 ])
 def test_guard_blocks(spl):
     with pytest.raises(Refused):
@@ -113,6 +128,12 @@ def test_is_costly():
     assert c.is_costly(None, "index=* error", {})
     assert not c.is_costly(None, "index=main error", {})
     assert not c.is_costly(None, "| tstats count where index=main by host", {})
+    for spl in ("index=main OR index=*", "NOT index=main", "index!=main", "index=m*", "error index=\"*\"",
+                "| multisearch [search index=*] [search index=*]", "| union [search *]",
+                "index=main [search error | fields host]"):
+        assert c.is_costly(None, spl, {}), spl
+    assert not c.is_costly(None, "index=main [search index=dns | fields src]", {})
+    assert not c.is_costly(None, "index IN (main, dns) error", {})
 
 
 # ------------------------------------------------------------------ allow-list
@@ -123,6 +144,9 @@ def test_allow_list():
     assert c.check_http("GET", f"{u}/search/jobs/1700.1", None, None)
     assert c.check_http("POST", f"{u}/search/jobs/1700.1/control", None, {"action": "cancel", "output_mode": "json"})
     assert c.check_http("GET", "https://sp.test:8000/en-US/splunkd/__raw/services/data/indexes", None, None)
+    with pytest.raises(Refused):  # query-string params are checked too
+        c.check_http("GET", f"{u}/search/v2/jobs/1700.1/results", {"search": "| outputlookup x"}, None)
+    assert c.check_http("GET", f"{u}/search/v2/jobs/1700.1/results", {"output_mode": "json", "count": 2, "offset": 0}, None)
     for method, url, body in [
         ("DELETE", f"{u}/search/jobs/1700.1", None),
         ("POST", f"{u}/search/jobs/1700.1/control", {"action": "setttl"}),
@@ -132,6 +156,9 @@ def test_allow_list():
         ("POST", f"{u}/data/indexes", {"name": "x"}),
         ("GET", f"{u}/storage/passwords", None),
         ("GET", f"http://sp.test:8089/services/data/indexes", None),
+        ("GET", f"{u}/search/jobs/export", None),
+        ("GET", f"{u}/search/v2/jobs/oneshot", None),
+        ("GET", f"{u}/search/jobs/1700.1/results?search=x", None),
     ]:
         with pytest.raises(Refused):
             c.check_http(method, url, None, body)
@@ -205,8 +232,10 @@ def test_failed_job_reports_splunk_messages(parts):
 
 def test_bad_spl_is_http_400_error(parts):
     eng, agent, _ = make(parts)
-    out = eng.submit(agent, "spl", "index=main | badcommand", "x", "-1h")
+    out = eng.submit(agent, "spl", 'index=main | eval x="badcommand"', "x", "-1h")
     assert out["status"] == "failed" and "HTTP 400" in out["error"] and "badcommand" in out["error"]
+    refused = eng.submit(agent, "spl", "index=main | badcommand", "x", "-1h")  # unknown commands never reach Splunk
+    assert refused["status"] == "refused" and refused["check"] == "guard"
 
 
 def test_timeout_cancels_the_job(parts, monkeypatch):
