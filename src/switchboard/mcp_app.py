@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import inspect
 import json
+import typing
 from typing import Any
+
+import pydantic
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
@@ -75,6 +78,10 @@ class AgentTools:
     def _log(self, agent: dict, tool: str, args: dict) -> None:
         self.repo.audit(agent["case_id"], "mcp.call", f"agent:{agent['label']}",
                         {"tool": tool, "via": agent.get("via", "mcp"), "args": args})
+
+    def refused(self, agent: dict, tool: str, err: Exception) -> None:
+        self.repo.audit(agent["case_id"], "agent.refused", f"agent:{agent['label']}",
+                        {"tool": tool, "via": agent.get("via", "mcp"), "reason": str(err)[:500]})
 
     def _out(self, agent: dict, tool: str, payload: Any) -> Any:
         metrics.record_usage(self.s.db, agent["case_id"], agent["id"], tool, metrics.estimate_tokens(payload))
@@ -177,57 +184,64 @@ def build(state):
     def safe(fn, *a, **kw):
         try:
             return fn(*a, **kw)
-        except NotFound as e:
+        except SwitchboardError as e:
+            tools.refused(a[0], fn.__name__, e)
             raise SwitchboardError(str(e)) from None
 
-    @server.tool(description=DESCRIPTIONS["status"])
+    typed: dict = {}
+
+    def tool(fn):  # one typed signature per tool, shared by MCP and the web API
+        typed[fn.__name__] = fn
+        return server.tool(description=DESCRIPTIONS[fn.__name__])(fn)
+
+    @tool
     def status(ctx: Context) -> dict:
         return safe(tools.status, agent_of(ctx))
 
-    @server.tool(description=DESCRIPTIONS["query"])
+    @tool
     def query(ctx: Context, connection: str, query: str, purpose: str, time_from: str | None = None,
               time_to: str | None = None, options: dict[str, Any] | None = None, group_id: str | None = None) -> dict:
         return safe(tools.query, agent_of(ctx), connection, query, purpose, time_from, time_to, options, group_id)
 
-    @server.tool(description=DESCRIPTIONS["submit_batch"])
+    @tool
     def submit_batch(ctx: Context, purpose: str, queries: list[dict[str, Any]], group_id: str | None = None) -> dict:
         return safe(tools.submit_batch, agent_of(ctx), purpose, queries, group_id)
 
-    @server.tool(description=DESCRIPTIONS["get_query"])
+    @tool
     def get_query(ctx: Context, query_id: str, offset: int = 0, limit: int | None = None) -> dict:
         return safe(tools.get_query, agent_of(ctx), query_id, offset, limit)
 
-    @server.tool(description=DESCRIPTIONS["list_queries"])
+    @tool
     def list_queries(ctx: Context, status: str | None = None, connection: str | None = None,
                      group_id: str | None = None, limit: int = 100) -> dict:
         return safe(tools.list_queries, agent_of(ctx), status, connection, group_id, limit)
 
-    @server.tool(description=DESCRIPTIONS["describe"])
+    @tool
     def describe(ctx: Context, connection: str, what: str, options: dict[str, Any] | None = None) -> dict:
         return safe(tools.describe, agent_of(ctx), connection, what, options)
 
-    @server.tool(description=DESCRIPTIONS["lookup"])
+    @tool
     def lookup(ctx: Context, connection: str, tool: str, args: dict[str, Any] | None = None,
                purpose: str | None = None, group_id: str | None = None) -> dict:
         return safe(tools.lookup, agent_of(ctx), connection, tool, args, purpose, group_id)
 
-    @server.tool(description=DESCRIPTIONS["create_group"])
+    @tool
     def create_group(ctx: Context, kind: str, name: str, description: str = "", parent_id: str | None = None) -> dict:
         return safe(tools.create_group, agent_of(ctx), kind, name, description, parent_id)
 
-    @server.tool(description=DESCRIPTIONS["list_groups"])
+    @tool
     def list_groups(ctx: Context) -> dict:
         return safe(tools.list_groups, agent_of(ctx))
 
-    @server.tool(description=DESCRIPTIONS["move_query"])
+    @tool
     def move_query(ctx: Context, query_id: str, group_id: str | None) -> dict:
         return safe(tools.move_query, agent_of(ctx), query_id, group_id)
 
-    @server.tool(description=DESCRIPTIONS["record_finding"])
+    @tool
     def record_finding(ctx: Context, group_id: str | None, statement: str, citations: list[dict[str, Any]]) -> dict:
         return safe(tools.record_finding, agent_of(ctx), group_id, statement, citations)
 
-    @server.tool(description=DESCRIPTIONS["add_note"])
+    @tool
     def add_note(ctx: Context, text: str, group_id: str | None = None) -> dict:
         return safe(tools.add_note, agent_of(ctx), text, group_id)
 
@@ -236,7 +250,7 @@ def build(state):
                                     allowed_origins=[f"{sch}://{x}{port}" for x in hosts for sch in ("http", "https")
                                                      for port in ("", ":*")])
     app = server.streamable_http_app(host=state.settings.bind, transport_security=sec)
-    rest = RestApi(tools, state)
+    rest = RestApi(tools, state, typed)
     app.router.routes[:0] = [Route("/api/v1", rest.index, methods=["GET"]),
                              Route("/api/v1/{tool}", rest.call, methods=["POST"])]
     trusted = TrustedHostMiddleware(AgentKeyMiddleware(app, state), allowed_hosts=[h.strip("[]") for h in hosts])
@@ -249,10 +263,18 @@ class RestApi:
     `POST /api/v1/<tool>` with the tool's arguments as a JSON object; same key, checks, approvals and audit.
     """
 
-    def __init__(self, tools: AgentTools, state):
+    def __init__(self, tools: AgentTools, state, typed: dict):
         self.tools = tools
         self.state = state
-        self.sigs = {n: inspect.signature(getattr(tools, n)) for n in DESCRIPTIONS}
+        self.params: dict[str, list[inspect.Parameter]] = {}
+        self.models: dict[str, type[pydantic.BaseModel]] = {}
+        for name, fn in typed.items():
+            hints = typing.get_type_hints(fn)
+            params = [p for p in inspect.signature(fn).parameters.values() if p.name != "ctx"]
+            self.params[name] = params
+            self.models[name] = pydantic.create_model(
+                f"{name}_args", __config__=pydantic.ConfigDict(extra="forbid"),
+                **{p.name: (hints[p.name], ... if p.default is p.empty else p.default) for p in params})
 
     def _agent(self, request: Request) -> dict | None:
         agent = self.state.repo.resolve_agent_key(_bearer(request.headers) or "")
@@ -262,10 +284,9 @@ class RestApi:
         if self._agent(request) is None:
             return JSONResponse({"error": "valid agent key required"}, 401)
         listing = {}
-        for name, sig in self.sigs.items():
-            params = {p.name: {"required": p.default is inspect.Parameter.empty,
-                               **({} if p.default is inspect.Parameter.empty else {"default": p.default})}
-                      for p in list(sig.parameters.values())[1:]}
+        for name, ps in self.params.items():
+            params = {p.name: {"required": p.default is p.empty, **({} if p.default is p.empty else {"default": p.default})}
+                      for p in ps}
             listing[name] = {"method": "POST", "path": f"/api/v1/{name}", "description": DESCRIPTIONS[name],
                              "params": params}
         return JSONResponse({"instructions": INSTRUCTIONS, "tools": listing})
@@ -275,24 +296,25 @@ class RestApi:
         if agent is None:
             return JSONResponse({"error": "valid agent key required"}, 401)
         name = request.path_params["tool"]
-        if name not in self.sigs:
+        if name not in self.models:
             return JSONResponse({"error": f"unknown tool {name!r}; GET /api/v1 lists them"}, 404)
         try:
             body = await request.json() if (await request.body()).strip() else {}
         except ValueError:
             return JSONResponse({"error": "body must be a JSON object"}, 400)
-        if not isinstance(body, dict) or "agent" in body:
+        if not isinstance(body, dict):
             return JSONResponse({"error": "body must be a JSON object of the tool's arguments"}, 400)
         try:
-            self.sigs[name].bind(agent, **body)
-        except TypeError as e:
-            return JSONResponse({"error": f"bad arguments: {e}"}, 400)
+            args = self.models[name].model_validate(body)
+        except pydantic.ValidationError as e:
+            msgs = "; ".join(f"{'.'.join(map(str, x['loc'])) or 'body'}: {x['msg']}" for x in e.errors())
+            return JSONResponse({"error": f"bad arguments: {msgs}"}, 400)
         try:
-            result = await run_in_threadpool(getattr(self.tools, name), agent, **body)
-        except NotFound as e:
-            return JSONResponse({"error": str(e)}, 404)
+            result = await run_in_threadpool(getattr(self.tools, name), agent,
+                                             **{p.name: getattr(args, p.name) for p in self.params[name]})
         except SwitchboardError as e:
-            return JSONResponse({"error": str(e)}, 400)
+            self.tools.refused(agent, name, e)
+            return JSONResponse({"error": str(e)}, 404 if isinstance(e, NotFound) else 400)
         return JSONResponse(result)
 
 

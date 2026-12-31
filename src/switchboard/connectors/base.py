@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from ..util import Refused, SwitchboardError
 
@@ -109,6 +109,9 @@ class Connector:
         if parts.scheme != "https":
             raise Refused("allowlist", f"only https is allowed ({url})")
         host = (parts.hostname or "").lower()
+        # httpx drops dot segments before sending, so the path checked would not be the path sent
+        if any(unquote(seg) in (".", "..") for seg in parts.path.split("/")):
+            raise Refused("allowlist", f"path segments . and .. are not allowed ({parts.path})")
         for r in self.routes:
             if r.matches(method, host, parts.path):
                 return r.name

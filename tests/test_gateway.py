@@ -98,3 +98,61 @@ def test_http_audited_with_status(setup):
     d = rec["details"]
     assert d["status"] == 200 and d["route"] == "items.list" and d["query_id"] == "Q-000009"
     assert d["user_agent"] == DEFAULT_UA and "TOKEN1" not in str(rec)
+
+
+def _status(parts):
+    return parts.repo.get_connection("CASE1", "c1")["status"]
+
+
+@pytest.mark.parametrize("resp", [
+    httpx.Response(302, headers={"location": "https://sso.test/login"}),
+    httpx.Response(200, headers={"content-type": "text/html; charset=utf-8"}, text="<html>Sign in</html>"),
+])
+def test_login_redirect_or_page_is_reauth_not_success(setup, resp):
+    parts, conn = setup
+    transport, _ = mock_platform(lambda req: resp)
+    with pytest.raises(AuthRequired):
+        Gateway(parts.repo, transport).context(conn).http("GET", "https://api.test/v1/items")
+    assert _status(parts) == "needs_reauth"
+    assert "connection.needs_reauth" in _audit(parts)
+
+
+def test_auth_failure_inside_connector_sets_needs_reauth(setup, monkeypatch):
+    parts, conn = setup
+    stub = register_stub(monkeypatch)
+
+    def expired(*a, **k):
+        raise AuthRequired("token expired: sign in again")
+    monkeypatch.setattr(stub, "auth", expired)
+    transport, calls = mock_platform()
+    with pytest.raises(AuthRequired):
+        Gateway(parts.repo, transport).context(conn).http("GET", "https://api.test/v1/items")
+    assert calls == [] and _status(parts) == "needs_reauth"
+    assert "connection.needs_reauth" in _audit(parts)
+
+
+@pytest.mark.parametrize("path", ["/v1/items/..", "/v1/items/x/../..", "/v1/items/%2e%2e", "/v1/items/.",
+                                  "/v1/items/%2E"])
+def test_dot_segments_refused(setup, monkeypatch, path):
+    parts, conn = setup
+    from switchboard.connectors.base import Route
+    stub = register_stub(monkeypatch)
+    monkeypatch.setattr(stub, "routes", (Route("GET", r"api\.test", r"/v1/items(/[^/]+)*", "items.any"),))
+    transport, calls = mock_platform()
+    with pytest.raises(Refused):
+        Gateway(parts.repo, transport).context(conn).http("GET", "https://api.test" + path)
+    assert calls == []
+
+
+def test_platform_cookies_not_kept_between_requests(setup):
+    parts, conn = setup
+    seen = []
+
+    def h(req):
+        seen.append(req.headers.get("cookie"))
+        return httpx.Response(200, json={"rows": []}, headers={"set-cookie": "sid=OLD_USER_SESSION; Path=/"})
+    transport, _ = mock_platform(h)
+    gw = Gateway(parts.repo, transport)
+    gw.context(conn).http("GET", "https://api.test/v1/items")
+    gw.context(conn).http("GET", "https://api.test/v1/items")
+    assert seen == [None, None]

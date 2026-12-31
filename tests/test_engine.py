@@ -219,3 +219,23 @@ def test_other_case_query_not_found(parts, monkeypatch):
     from switchboard.util import NotFound
     with pytest.raises(NotFound):
         eng.get(other, out["query_id"])
+
+
+def test_huge_relative_time_refused_not_stuck(parts, monkeypatch):
+    eng, agent, calls = make(parts, monkeypatch)
+    out = eng.submit(agent, "c1", "users", "p", time_from="-999999999d")
+    assert out["status"] == "refused" and out["check"] == "time_range" and calls == []
+
+
+def test_unexpected_check_error_marks_query_failed(parts, monkeypatch):
+    eng, agent, calls = make(parts, monkeypatch)
+    from switchboard import connectors
+
+    def boom(query, options):
+        raise TypeError("index must be a string")
+    monkeypatch.setattr(connectors.get("stub"), "check_query", boom)
+    out = eng.submit(agent, "c1", "users", "p")
+    assert out["status"] == "failed" and calls == []
+    q = eng.get(agent, out["query_id"])
+    assert q["status"] == "failed" and "index must be a string" in q["error"]
+    assert "query.failed" in actions(parts)

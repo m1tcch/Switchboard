@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+from typing import Any, NoReturn
 from urllib.parse import urlsplit
 
 import httpx
@@ -20,6 +21,11 @@ from .util import AuthRequired, Refused, SwitchboardError, canonical_json, sha25
 DEFAULT_TIMEOUT = 180.0
 REQUEST_ID_HEADERS = ("request-id", "x-ms-request-id", "x-request-id", "x-opaque-id", "x-cs-traceid",
                       "x-goog-request-id")
+
+
+def _no_cookie_jar() -> CookieJar:
+    # Platform Set-Cookie must never stick to a shared client: it would outlive credential changes.
+    return CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
 
 
 class Gateway:
@@ -37,6 +43,7 @@ class Gateway:
             if c is None:
                 verify: Any = cfg.get("ca_cert") or cfg.get("verify_tls", True)
                 c = httpx.Client(transport=self.transport, verify=verify, cert=cert, follow_redirects=False,
+                                 cookies=_no_cookie_jar(),
                                  timeout=float(cfg.get("timeout_seconds", DEFAULT_TIMEOUT)))
                 self._clients[key] = c
             return c
@@ -86,17 +93,30 @@ class RunContext:
             self.repo.set_connection_status(conn["id"], "needs_reauth", "no credential")
             raise AuthRequired(f"Connection {conn['name']} has no credential: sign in again in the Switchboard UI.")
         ident = caller.headers(conn.get("caller"))
-        resp = self._send(method, url, route, params, json, data, headers, resource, cred["secret"], ident)
-        if resp.status_code == 401:
-            new = self.connector.refresh(cred["secret"], conn, self.gateway.client_for(conn))
-            if new:
-                self.repo.update_credential_secret(conn["id"], new)
-                resp = self._send(method, url, route, params, json, data, headers, resource, new, ident)
+        try:
+            resp = self._send(method, url, route, params, json, data, headers, resource, cred["secret"], ident)
             if resp.status_code == 401:
-                self.repo.set_connection_status(conn["id"], "needs_reauth", "platform rejected the credential (401)")
-                raise AuthRequired(f"{conn['name']} rejected the credential (401): sign in again in the "
-                                   "Switchboard UI.")
+                new = self.connector.refresh(cred["secret"], conn, self.gateway.client_for(conn))
+                if new:
+                    self.repo.update_credential_secret(conn["id"], new)
+                    resp = self._send(method, url, route, params, json, data, headers, resource, new, ident)
+        except AuthRequired as e:
+            self._reauth(str(e)[:300], e)
+        if resp.status_code == 401:
+            self._reauth("platform rejected the credential (401)")
+        if 300 <= resp.status_code < 400:
+            self._reauth(f"platform redirected to {resp.headers.get('location', '?')[:200]} (sign-in expired?)")
+        if resp.status_code < 300 and "text/html" in resp.headers.get("content-type", ""):
+            self._reauth("platform returned an HTML page instead of data (sign-in page?)")
         return resp
+
+    def _reauth(self, reason: str, err: AuthRequired | None = None) -> NoReturn:
+        conn = self.connection
+        self.repo.set_connection_status(conn["id"], "needs_reauth", reason)
+        self._audit("connection.needs_reauth", {"reason": reason})
+        if err is not None:
+            raise err
+        raise AuthRequired(f"{conn['name']}: {reason}; sign in again in the Switchboard UI.")
 
     def _send(self, method, url, route, params, json, data, headers, resource, secret, ident) -> httpx.Response:
         conn = self.connection
