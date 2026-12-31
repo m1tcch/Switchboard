@@ -1,12 +1,43 @@
+# Python
 .venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Switchboard runtime data: database, audit logs, evidence (customer data)
 data/
+
+# Secrets: never commit keys, certificates or env files
+secrets/
+*.key
+master_key
+*.pem
+*.pfx
+*.p12
+.env
+.env.*
+
+# Agent configs can hold a raw agent key; the template lives in examples/mcp.json
+.mcp.json
+**/.mcp.json
+.claude/settings.local.json
+
+# Legacy harness case data and local config
 **/harness_data/
 **/investigations/
 **/.harness/
 config.toml
-__pycache__/
-.pytest_cache/
-*.egg-info/
+
+# Workflow scratch
 .superpowers/
-legacy/**/.mcp.json
-secrets/
+
+# OS and editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
