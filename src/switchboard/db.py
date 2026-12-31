@@ -56,10 +56,44 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+class _Result:
+    def __init__(self, rows: list, rowcount: int):
+        self._rows, self.rowcount = rows, rowcount
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list:
+        return list(self._rows)
+
+    def __iter__(self):
+        return iter(self._rows)
+
+
+class LockedConnection:
+    """Serialises every statement on the shared connection (worker threads read while others write)."""
+
+    def __init__(self, raw: sqlite3.Connection, lock: threading.RLock):
+        self.raw, self.lock = raw, lock
+
+    def execute(self, sql: str, args: tuple = ()) -> _Result:
+        with self.lock:
+            cur = self.raw.execute(sql, args)
+            return _Result(cur.fetchall(), cur.rowcount)
+
+    @property
+    def in_transaction(self) -> bool:
+        return self.raw.in_transaction
+
+    def commit(self) -> None:
+        with self.lock:
+            self.raw.commit()
+
+
 class Database:
     def __init__(self, path: Path):
-        self.conn = connect(path)
         self.lock = threading.RLock()
+        self.conn = LockedConnection(connect(path), self.lock)
         self._depth = 0
 
     @contextmanager
