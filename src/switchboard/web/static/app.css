@@ -47,3 +47,8 @@ section.card { margin:1rem 0; }
 .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
 td a[href*="/queries/"], td a[href*="/findings"] { white-space:nowrap; }
 .brand { display:inline-flex; align-items:center; gap:8px; } .brand img { border-radius:4px; }
+fieldset.grid { display:grid; grid-template-columns: 14rem 1fr; gap:.5rem 1rem; border:1px solid var(--line);
+  border-radius:6px; padding:.6rem .9rem; margin:0; }
+fieldset.grid legend { font-weight:600; padding:0 .3rem; }
+fieldset[hidden] { display:none; }
+.hint { margin:0; font-size:.85rem; }
