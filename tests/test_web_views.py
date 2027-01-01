@@ -213,3 +213,9 @@ def test_when_filter_shortens_timestamps():
     assert str(when("2027-01-01T02:05:00.181Z")) == ('<time datetime="2027-01-01T02:05:00.181Z" '
                                                     'title="2027-01-01T02:05:00.181Z">01 Jan 02:05 UTC</time>')
     assert str(when(None)) == "—" and str(when("<x>")) == "&lt;x&gt;"
+
+
+def test_version_shown_in_the_admin_ui(client):
+    import switchboard
+    v = f"v{switchboard.__version__}"
+    assert v in client.get("/").text and v in client.get("/login").text
