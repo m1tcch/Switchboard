@@ -38,6 +38,34 @@ def parse_expiry(value: str | None) -> str | None:
     return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+TLP = ("CLEAR", "GREEN", "AMBER", "AMBER+STRICT", "RED")  # FIRST TLP 2.0
+TLP_RULES = {"CLEAR": "may be shared without restriction",
+             "GREEN": "may be shared within the wider community, not published",
+             "AMBER": "share only within the client's organisation and its clients, on a need-to-know basis",
+             "AMBER+STRICT": "share only within the client's organisation, on a need-to-know basis",
+             "RED": "for the named recipients only; do not share it further"}
+
+
+def marking(case: dict) -> str:
+    return " · ".join(x for x in (f"TLP:{case['tlp']}" if case["tlp"] else "",
+                                  "Legally privileged" if case["privileged"] else "") if x)
+
+
+def handling(case: dict) -> str:
+    """What the agent is told about the case's markings. Empty when the case has none."""
+    parts = []
+    if case["tlp"]:
+        parts.append(f"This case is TLP:{case['tlp']}: {TLP_RULES[case['tlp']]}. Mark your report and every excerpt "
+                     f"TLP:{case['tlp']}.")
+    if case["privileged"]:
+        parts.append("The work is legally privileged, done at the direction of counsel: head your report 'Privileged "
+                     "& Confidential, prepared at the direction of counsel', keep it factual, and share it only as "
+                     "counsel instructs.")
+    if case["country"]:
+        parts.append(f"The client's primary country is {case['country_name']} ({case['country']}).")
+    return " ".join(parts)
+
+
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
@@ -92,22 +120,44 @@ class Repo:
         return {"id": r["id"], "title": r["title"], "approval_mode": r["approval_mode"],
                 "policy": _uj(r["policy_json"], {}), "status": r["status"],
                 "created_at": r["created_at"], "closed_at": r["closed_at"], "expires_at": r["expires_at"],
-                "revoke": _uj(r["revoke_json"], []), "purged_at": r["purged_at"]}
+                "revoke": _uj(r["revoke_json"], []), "purged_at": r["purged_at"],
+                "tlp": r["tlp"], "privileged": bool(r["privileged"]), "country": r["country"]}
+
+    def _case_out(self, r) -> dict:
+        from .countries import COUNTRIES
+        c = self._case_row(r)
+        c["country_name"] = COUNTRIES.get(c["country"]) if c["country"] else None
+        c["marking"] = marking(c)
+        return c
 
     def get_case(self, case_id: str) -> dict:
         r = self.db.conn.execute("SELECT * FROM case_ WHERE id=?", (case_id,)).fetchone()
         if r is None:
             raise NotFound(f"No case {case_id!r}.")
-        return self._case_row(r)
+        return self._case_out(r)
 
     def list_cases(self) -> list[dict]:
-        return [self._case_row(r) for r in self.db.conn.execute("SELECT * FROM case_ ORDER BY created_at")]
+        return [self._case_out(r) for r in self.db.conn.execute("SELECT * FROM case_ ORDER BY created_at")]
 
     def update_case(self, case_id: str, actor: str, *, title: str | None = None,
                     approval_mode: str | None = None, policy: dict | None = None,
-                    expires_at: str | None = None) -> dict:
+                    expires_at: str | None = None, tlp: str | None = None, privileged: bool | None = None,
+                    country: str | None = None) -> dict:
         self.get_case(case_id)
         changes: dict[str, Any] = {}
+        if tlp is not None:  # "" clears, like expires_at and country
+            t = tlp.strip().upper().removeprefix("TLP:") or None
+            if t and t not in TLP:
+                raise SwitchboardError(f"TLP must be one of {', '.join(TLP)}, or blank.")
+            changes["tlp"] = t
+        if privileged is not None:
+            changes["privileged"] = int(bool(privileged))
+        if country is not None:
+            from .countries import COUNTRIES
+            cc = country.strip().upper() or None
+            if cc and cc not in COUNTRIES:
+                raise SwitchboardError("Country must be an ISO 3166-1 two-letter code, such as DE or NZ.")
+            changes["country"] = cc
         if expires_at is not None:  # None: leave as is; "": clear
             changes["expires_at"] = parse_expiry(expires_at)
         if approval_mode is not None:

@@ -2,8 +2,9 @@
 {% import "_forms.html" as forms %}
 {% block title %}{{ case.id }}{% endblock %}
 {% block body %}
-<h1>{{ case.id }} <small>{{ case.title }}</small></h1>
+<h1>{{ case.id }} <small>{{ case.title }}</small> {{ forms.marking(case) }}</h1>
 <p class="meta">Status: <strong>{{ case.status }}</strong> · Approval: <strong>{{ case.approval_mode }}</strong>
+  {% if case.country %}· Client country: <strong>{{ case.country_name }}</strong>{% endif %}
   {% if case.expires_at and case.status == 'open' %}· Closes itself: <strong>{{ case.expires_at|when }}</strong>{% endif %}
   {% if pending %}· <a href="/cases/{{ case.id }}/approvals" class="badge">{{ pending }} waiting for approval</a>{% endif %}</p>
 {% if case.status != 'open' %}
@@ -95,6 +96,7 @@
   <select id="am2" name="approval_mode">
     {% for m in approval_modes %}<option {% if m == case.approval_mode %}selected{% endif %}>{{ m }}</option>{% endfor %}
   </select>
+  {{ forms.case_tags(case) }}
   <label for="exp2">Close automatically on</label>
   <input id="exp2" name="expires_at" type="date" value="{{ (case.expires_at or '')[:10] }}"
     title="On this date (end of day, UTC) the case closes itself: sign-ins deleted, agent keys revoked. Blank: never.">

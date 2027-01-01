@@ -23,6 +23,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from . import citations as citations_mod, connectors, metrics
+from .cases import handling
 from .util import NotFound, Refused, SwitchboardError
 
 INSTRUCTIONS = """Switchboard brokers read-only queries to the SIEM/EDR platforms of ONE investigation case.
@@ -125,7 +126,9 @@ class AgentTools:
                           "time_policy": self.engine.policy_for(case, c).as_dict()})
         return self._out(agent, "status", {
             "case": {"id": case["id"], "title": case["title"], "status": case["status"],
-                     "approval_mode": case["approval_mode"]},
+                     "approval_mode": case["approval_mode"], "tlp": case["tlp"],
+                     "legal_privilege": case["privileged"], "country": case["country"],
+                     "country_name": case["country_name"], "handling": handling(case)},
             "agent": agent["label"], "model_for_cost_estimates": agent.get("model"), "connections": conns, "default_policy": policy.as_dict(),
             "groups": len(self.repo.list_groups(case["id"])), "instructions": INSTRUCTIONS})
 

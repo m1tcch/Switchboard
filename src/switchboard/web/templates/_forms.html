@@ -26,3 +26,23 @@
     placeholder="inherit ({{ f.inherit }})">
 {% endfor %}
 {% endmacro %}
+
+{% macro case_tags(case=None) %}
+  <label for="tlp">TLP <small>(optional)</small></label>
+  <select id="tlp" name="tlp">
+    <option value="">None</option>{% for t in tlp_levels %}
+    <option value="{{ t }}" {% if case and case.tlp == t %}selected{% endif %}>TLP:{{ t }}</option>{% endfor %}
+  </select>
+  <label for="country">Client's primary country <small>(optional)</small></label>
+  <select id="country" name="country">
+    <option value="">Not set</option>{% for code, name in countries %}
+    <option value="{{ code }}" {% if case and case.country == code %}selected{% endif %}>{{ name }}</option>{% endfor %}
+  </select>
+  <label for="privileged">Legally privileged</label>
+  <span><input type="hidden" name="privileged__present" value="1">
+    <input type="checkbox" id="privileged" name="privileged" {% if case and case.privileged %}checked{% endif %}>
+    <small>work done at the direction of counsel</small></span>
+{% endmacro %}
+
+{% macro marking(case) %}{% if case.tlp %}<span class="tlp tlp-{{ case.tlp|lower|replace('+strict', '') }}">TLP:{{ case.tlp }}</span>{% endif %}
+{% if case.privileged %}<span class="tag">Legally privileged</span>{% endif %}{% endmacro %}
