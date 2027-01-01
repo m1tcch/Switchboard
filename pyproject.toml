@@ -22,6 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx2>=2.10"]
+browser = ["playwright>=1.49"]  # only for `switchboard browser-login`, on the analyst's desktop
 
 [project.scripts]
 switchboard = "switchboard.cli:main"

@@ -124,6 +124,7 @@ Other agents can call `report_usage` with the token counts from their API respon
 |---|---|
 | **Agent access** | MCP (streamable HTTP) at `/mcp` and a JSON web API at `/api/v1`, with 14 tools: `status`, `query`, `submit_batch`, `get_query`, `list_queries`, `describe`, `lookup`, `create_group`, `list_groups`, `move_query`, `check_evidence`, `add_note`, `hunt_packs`, `report_usage`. One agent key per case. `status` returns hunting examples for every connection, so the agent starts with queries that pass the guards. Large results arrive in pages (500 rows by default, set per case or connection): the agent follows `next_offset`, picks `columns`, or asks for everything with `limit=0`, so nothing is withheld |
 | **Sign-in methods** | API key or token, basic, session cookie, OAuth device code (sign in as yourself), OAuth client credentials. The method can differ per connection, because the access you're given won't always be the same |
+| **Browser sign-in** | For Kibana, Splunk Web, the Wazuh dashboard and the Velociraptor GUI: click *Sign in with a browser* on the connection page and run the command it shows on your desktop. Chrome opens at the platform with the connection's user agent; you sign in as usual (SSO, MFA), close the window, and the session cookie goes straight to Switchboard through a one-time link valid for 10 minutes. Needs `pip install "switchboard[browser]"` on the desktop, and uses your installed Chrome. When the session expires, do it again |
 | **Connection setup** | A form per platform: pick the platform and sign-in method and fill in labelled fields (URL, mode, TLS, timeouts). Query limits and caller headers are form fields too; raw JSON stays available under "Advanced" |
 | **Read-only guard** | Per-platform allow-list of HTTP routes and methods, checked before any credential is attached. Query-language guards: KQL control commands and plugins, Elastic write APIs, scripts and ES\|QL commands, SPL limited to a list of read-only commands (so `collect`, `outputlookup`, `sendemail`, `rest`, `map`, `from` and unknown app commands are refused), checked again after Splunk's parser expands macros. Google SecOps: GET-only UDM search and rule listing. Wazuh: GET-only server API routes, and PPL without `ml`, `ad`, `kmeans`, joins, lookups or subqueries. CrowdStrike: NG-SIEM search jobs (never live) and entity reads only. SentinelOne: PowerQuery without `savelookup`, and GET-only console reads (no passphrases, API token details or file fetches). Velociraptor: VQL limited to read plugins and pure functions (no `collect_client`, `hunt`, `execve`, `Artifact.*`, writes or network calls), and GET-only GUI reads |
 | **Query controls** | Agent-set time ranges (ISO 8601 or `-24h`/`-7d`), a default range and a maximum span, concurrency and rate limits per customer platform (connections in different cases that reach the same Splunk, workspace or tenant share one limit, at the strictest setting), costly-query detection (for example Sentinel Basic/Auxiliary tables). Each can be set globally, per case or per connection |
@@ -178,11 +179,10 @@ Other agents can call `report_usage` with the token counts from their API respon
 
 Time policy defaults: a 24 h range when the agent sets none, 30 days maximum, 2 concurrent queries and 30 queries a minute per customer platform. You can change them in Settings, per case, or per connection. Rows and result size are not capped; results are paged.
 
-**Commands:** `switchboard init [--key-file PATH]` · `serve [--check-only]` · `set-admin-password` · `verify [--case ID]` (exit code 2 if tampered) · `verify-export FILE [--fingerprint HEX]` · `create-agent-key --case ID --label NAME`
+**Commands:** `switchboard init [--key-file PATH]` · `serve [--check-only]` · `set-admin-password` · `verify [--case ID]` (exit code 2 if tampered) · `verify-export FILE [--fingerprint HEX]` · `create-agent-key --case ID --label NAME` · `browser-login LINK` (on your desktop)
 
 ## Roadmap
 
-- **Next:** a browser login helper for sites where you sign in as a regular user (SSO, MFA).
 - **Later:**
   - named analyst accounts and SSO for Switchboard itself;
   - per-case isolation on a shared server;
@@ -199,7 +199,7 @@ Alpha, version 0.5.0. What changed in each version is in [CHANGELOG.md](CHANGELO
 - approve, run and audit, plus a refused write attempt;
 - the dashboards.
 
-Not yet tested: the Docker image, TLS serving, the Sentinel device-code sign-in against Microsoft, any real Sentinel, Splunk, Google SecOps, Wazuh, CrowdStrike, SentinelOne or Velociraptor instance, and Elastic sign-in methods other than the session cookie.
+Not yet tested: the Docker image, TLS serving, the Sentinel device-code sign-in against Microsoft, any real Sentinel, Splunk, Google SecOps, Wazuh, CrowdStrike, SentinelOne or Velociraptor instance, Elastic sign-in methods other than the session cookie, and the browser sign-in helper with a real browser.
 
 `legacy/` holds the two earlier single-platform harnesses (Sentinel, Elastic) that the connectors were ported from.
 

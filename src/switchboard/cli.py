@@ -162,7 +162,14 @@ def main(argv: list[str] | None = None) -> int:
     k = sub.add_parser("create-agent-key", help="create an agent key for a case (printed once)")
     k.add_argument("--case", required=True)
     k.add_argument("--label", required=True)
+    b = sub.add_parser("browser-login", help="sign in to a platform in Chrome and hand the session to Switchboard "
+                                             "(run on your desktop with the link from the connection page)")
+    b.add_argument("link")
     args = p.parse_args(argv)
+    if args.cmd == "browser-login":  # runs on the analyst's desktop: no data folder or settings needed
+        from .browser_login import run
+        run(args.link)
+        return 0
     settings = Settings.from_env()
     handlers = {"init": cmd_init, "set-admin-password": cmd_set_password, "serve": cmd_serve, "verify": cmd_verify,
                 "verify-export": cmd_verify_export, "create-agent-key": cmd_create_key}
