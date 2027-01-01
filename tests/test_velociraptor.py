@@ -45,6 +45,7 @@ def test_api_config_is_read_without_yaml():
     "LET f(x) = upcase(string=x) SELECT f(x='a') AS y FROM scope()",
     "SELECT * FROM hunt_results(hunt_id='H.1', artifact='Generic.Client.Info') -- collect_client() in a comment",
     "SELECT format(format='execve(%v)', args='x') FROM scope()",  # a name inside a string is not a call
+    "SELECT filter(list=[1, 2], condition=\"x=>x > 1\") FROM scope()",  # a lambda using only allowed names
 ])
 def test_vql_reads_allowed(vql):
     vr.check_vql(vql)
@@ -61,6 +62,14 @@ def test_vql_reads_allowed(vql):
     ("SELECT * FROM http_client(url='https://x')", "http_client"),
     ("SELECT * FROM clients() /* ok */ ; SELECT rm(filename='/x') FROM scope()", "rm"),
     ("SELECT * FROM mystery_plugin()", "mystery_plugin"),
+    # lambdas are strings that VQL evaluates
+    ("SELECT filter(list=[1], condition=\"x=>collect_client(client_id='C.1', artifacts='G')\") FROM scope()",
+     "collect_client"),
+    ("SELECT * FROM foreach(row=[1], query=\"SELECT * FROM execve(argv=['id'])\")", "execve"),
+    # a LET only shadows names used after it
+    ("SELECT * FROM collect_client(client_id='C.1', artifacts='X')\nLET collect_client = 1", "collect_client"),
+    ("SELECT * FROM `execve`(argv=['id'])", "backtick"),
+    ("SELECT * FROM parse_records_with_regex(file='/etc/shadow', regex='(?P<x>.+)')", "parse_records_with_regex"),
 ])
 def test_vql_writes_and_unknowns_refused(vql, word):
     with pytest.raises(Refused, match=word):

@@ -35,7 +35,7 @@ PURE = {"scope", "foreach", "chain", "if", "get", "dict", "to_dict", "items", "a
         "min", "max", "len", "format", "str", "int", "atoi", "now", "timestamp", "humanize", "upcase", "lowcase",
         "strip", "split", "join", "regex_replace", "parse_json", "parse_json_array", "serialize", "base64encode",
         "base64decode", "typeof", "filter", "flatten", "range", "set", "lazy_dict", "column_filter", "grok",
-        "parse_string_with_regex", "parse_records_with_regex", "url", "ip", "cidr_contains", "all", "any", "version",
+        "parse_string_with_regex", "url", "ip", "cidr_contains", "all", "any", "version",
         "unhex", "utf16", "utf16_encode", "sort", "uniq", "basename", "dirname", "path_join", "path_split"}
 KEYWORDS = {"select", "from", "where", "and", "or", "not", "in", "as", "limit", "order", "group", "by", "let", "desc"}
 _NOISE = re.compile(r"'''.*?'''|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|/\*.*?\*/|--[^\n]*|//[^\n]*", re.S)
@@ -100,16 +100,34 @@ def parse_api_config(text: str) -> dict:
 
 
 # ------------------------------------------------------------------ VQL guard
-def check_vql(vql: str) -> None:
+def _string_body(text: str) -> str:
+    if text.startswith("'''"):
+        return text[3:-3]
+    return text[1:-1] if text[0] in "'\"" else ""  # comments have no body to check
+
+
+def check_vql(vql: str, _depth: int = 0) -> None:
     if not (vql or "").strip():
         raise Refused("guard", "the VQL is empty")
     if len(vql) > 50_000:
         raise Refused("guard", "the VQL is longer than 50,000 characters")
+    if _depth > 4:
+        raise Refused("guard", "lambdas or queries nested in strings more than 4 deep")
+    for s in _NOISE.finditer(vql):  # VQL evaluates lambda strings ("x=>...") and may parse query strings
+        body = _string_body(s.group(0))
+        if "=>" in body:
+            check_vql(body.split("=>", 1)[1], _depth + 1)
+        elif re.match(r"(?is)\s*(select|let)\b", body):
+            check_vql(body, _depth + 1)
     bare = _NOISE.sub(" ", vql)
-    defined = {n.lower() for n in re.findall(r"\bLET\s+([A-Za-z_][A-Za-z0-9_]*)", bare, re.IGNORECASE)}
+    if "`" in bare:
+        raise Refused("guard", "backtick-quoted names are not allowed in VQL sent through Switchboard")
+    lets = [(m.start(1), m.group(1).lower())
+            for m in re.finditer(r"\bLET\s+([A-Za-z_][A-Za-z0-9_]*)", bare, re.IGNORECASE)]
     for m in re.finditer(r"([A-Za-z_][A-Za-z0-9_.]*)\s*\(", bare):
         name = m.group(1)
         low = name.lower()
+        defined = {n for pos, n in lets if pos <= m.start(1)}  # VQL runs statements in order
         if low.startswith("artifact."):
             raise Refused("guard", f"{name}(): Artifact calls run artifacts on the server; read collected results "
                                    "with source() or hunt_results() instead")
