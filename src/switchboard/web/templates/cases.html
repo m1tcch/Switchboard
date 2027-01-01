@@ -1,15 +1,16 @@
 {% extends "base.html" %}
+{% import "_forms.html" as forms %}
 {% block title %}Cases{% endblock %}
 {% block body %}
 <h1>Cases</h1>
 <table>
-  <thead><tr><th>Case</th><th>Title</th><th>Status</th><th>Approval</th><th>Created</th></tr></thead>
+  <thead><tr><th>Case</th><th>Title</th><th>Marking</th><th>Country</th><th>Status</th><th>Approval</th><th>Created</th></tr></thead>
   <tbody>
   {% for c in cases %}
-    <tr><td><a href="/cases/{{ c.id }}">{{ c.id }}</a></td><td>{{ c.title }}</td><td>{{ c.status }}</td>
+    <tr><td><a href="/cases/{{ c.id }}">{{ c.id }}</a></td><td>{{ c.title }}</td><td>{{ forms.marking(c) }}</td><td>{{ c.country_name or '' }}</td><td>{{ c.status }}</td>
         <td>{{ c.approval_mode }}</td><td>{{ c.created_at|when }}</td></tr>
   {% else %}
-    <tr><td colspan="5">No cases yet.</td></tr>
+    <tr><td colspan="7">No cases yet.</td></tr>
   {% endfor %}
   </tbody>
 </table>
@@ -23,6 +24,7 @@
   <select id="approval_mode" name="approval_mode">
     {% for m in approval_modes %}<option value="{{ m }}" {% if m == 'manual' %}selected{% endif %}>{{ m }}</option>{% endfor %}
   </select>
+  {{ forms.case_tags() }}
   <span></span><button>Create case</button>
 </form>
 {% endblock %}

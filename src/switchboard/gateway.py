@@ -58,7 +58,10 @@ class Gateway:
 
 def _retry_after(resp: httpx.Response, attempt: int) -> float:
     try:
-        wait = float(resp.headers.get("retry-after", ""))
+        if "x-ratelimit-retryafter" in resp.headers:  # CrowdStrike: the epoch second the limit resets
+            wait = float(resp.headers["x-ratelimit-retryafter"]) - time.time()
+        else:
+            wait = float(resp.headers.get("retry-after", ""))
     except ValueError:  # missing, or an HTTP date: back off 2 s, then 4 s
         wait = 2.0 * 2 ** attempt
     return min(max(wait, 0.0), BUSY_MAX_WAIT)

@@ -2,9 +2,34 @@
 {% import "_forms.html" as forms %}
 {% block title %}{{ case.id }}{% endblock %}
 {% block body %}
-<h1>{{ case.id }} <small>{{ case.title }}</small></h1>
+<h1>{{ case.id }} <small>{{ case.title }}</small> {{ forms.marking(case) }}</h1>
 <p class="meta">Status: <strong>{{ case.status }}</strong> · Approval: <strong>{{ case.approval_mode }}</strong>
+  {% if case.country %}· Client country: <strong>{{ case.country_name }}</strong>{% endif %}
+  {% if case.expires_at and case.status == 'open' %}· Closes itself: <strong>{{ case.expires_at|when }}</strong>{% endif %}
   {% if pending %}· <a href="/cases/{{ case.id }}/approvals" class="badge">{{ pending }} waiting for approval</a>{% endif %}</p>
+{% if case.status != 'open' %}
+<div class="callout" role="status">
+  <p>Case closed {{ case.closed_at|when }}. Switchboard deleted its stored sign-ins and revoked its agent keys.</p>
+  {% if case.revoke %}<p><strong>Revoke these on the customer's side:</strong> Switchboard held a sign-in for each one.</p>
+  <table><thead><tr><th>Connection</th><th>Platform</th><th>Sign-in</th></tr></thead><tbody>
+    {% for r in case.revoke %}<tr><td>{{ r.connection }}</td><td>{{ r.platform }}</td><td>{{ r.auth_method }}</td></tr>{% endfor %}
+  </tbody></table>
+  <p class="meta">API clients and tokens: ask the customer to delete them. Session cookies and device-code sign-ins: they run out on their own, or sign out on the platform.</p>{% endif %}
+</div>
+{% if case.purged_at %}
+<p class="callout" role="status">Evidence purged {{ case.purged_at|when }}: stored results and their key are deleted. Query records, notes and the audit log remain.</p>
+{% else %}
+<h2>Export, then purge</h2>
+<p><a class="button" href="/cases/{{ case.id }}/export">Download signed export</a></p>
+<form method="post" action="/cases/{{ case.id }}/purge" class="grid"
+      onsubmit="return confirm('Delete every stored result of this case and its encryption key? The export becomes the only copy. This cannot be undone.')">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="purgeconfirm">Type the case id to purge its evidence</label>
+  <input id="purgeconfirm" name="confirm" autocomplete="off" placeholder="{{ case.id }}">
+  <span></span><button class="danger">Purge evidence</button>
+</form>
+{% endif %}
+{% endif %}
 <div class="board-wrap">{{ board_svg|safe }}</div>
 <p class="tabs">
   <a href="/cases/{{ case.id }}/approvals">Approvals</a>
@@ -71,11 +96,15 @@
   <select id="am2" name="approval_mode">
     {% for m in approval_modes %}<option {% if m == case.approval_mode %}selected{% endif %}>{{ m }}</option>{% endfor %}
   </select>
+  {{ forms.case_tags(case) }}
+  <label for="exp2">Close automatically on</label>
+  <input id="exp2" name="expires_at" type="date" value="{{ (case.expires_at or '')[:10] }}"
+    title="On this date (end of day, UTC) the case closes itself: sign-ins deleted, agent keys revoked. Blank: never.">
   <h3 class="span">Query limits for this case <small>(blank = server default)</small></h3>
   {{ forms.policy_inputs(policy_fields) }}
   <span></span><button>Save</button>
 </form>
-<form method="post" action="/cases/{{ case.id }}/close" onsubmit="return confirm('Close this case? Agents can no longer query it.')">
+<form method="post" action="/cases/{{ case.id }}/close" onsubmit="return confirm('Close this case? Its stored sign-ins are deleted and its agent keys revoked. This cannot be undone.')">
   <input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Close case</button>
 </form>
 {% endif %}

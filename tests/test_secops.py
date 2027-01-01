@@ -5,6 +5,8 @@ from urllib.parse import parse_qs
 
 import httpx
 import pytest
+
+from fakes import platform_fields
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
@@ -200,7 +202,7 @@ def test_stats_search_becomes_rows(parts, monkeypatch):
     out = eng.submit(agent, "secops", 'metadata.event_type = "USER_LOGIN" match: principal.user.userid '
                                       'outcome: $logins = count(metadata.id)', "count logons", "-1d")
     assert out["status"] == "succeeded", out
-    assert out["rows"] == [{"user": "alice", "logins": "7"}, {"user": "bob", "logins": "2"}]
+    assert platform_fields(out["rows"]) == [{"user": "alice", "logins": "7"}, {"user": "bob", "logins": "2"}]
 
 
 def test_legacy_backstory_search_and_window(parts, monkeypatch):

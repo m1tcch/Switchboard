@@ -46,17 +46,24 @@ CREATE TABLE IF NOT EXISTS seq(case_id TEXT NOT NULL, prefix TEXT NOT NULL, n IN
     PRIMARY KEY(case_id, prefix));
 CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, case_id TEXT, agent_key_id INTEGER, tool TEXT,
     query_id TEXT, est_tokens INTEGER, ts TEXT);
+CREATE TABLE IF NOT EXISTS reported_usage(id INTEGER PRIMARY KEY, case_id TEXT, agent_key_id INTEGER, source TEXT,
+    model TEXT, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0,
+    cache_write_tokens INTEGER DEFAULT 0, cost_usd REAL, ts TEXT);
+CREATE TABLE IF NOT EXISTS otel_state(agent_key_id INTEGER NOT NULL, series TEXT NOT NULL, value REAL,
+    PRIMARY KEY(agent_key_id, series));
 {SECRET_TABLE};
 """
 
 
 MIGRATIONS = [("usage", "model", "TEXT"), ("usage", "out_tokens", "INTEGER DEFAULT 0"), ("agent_key", "model", "TEXT"),
               ("query", "rerun_of", "TEXT"), ("query", "requested_time_json", "TEXT"),
-              ("query", "error_kind", "TEXT")]
+              ("query", "error_kind", "TEXT"), ("case_", "expires_at", "TEXT"), ("case_", "revoke_json", "TEXT"),
+              ("case_", "purged_at", "TEXT"), ("case_", "tlp", "TEXT"), ("case_", "privileged", "INTEGER DEFAULT 0"),
+              ("case_", "country", "TEXT")]
 
 
 # Bump when SCHEMA or MIGRATIONS change: a data folder below it is backed up before it is upgraded.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 log = logging.getLogger("switchboard")
 
 

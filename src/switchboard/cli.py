@@ -89,6 +89,21 @@ def cmd_verify(args, settings: Settings) -> int:
     return 2 if bad else 0
 
 
+def cmd_verify_export(args, settings: Settings) -> int:
+    from .export import verify_export
+    from pathlib import Path
+    r = verify_export(Path(args.file).read_bytes(), args.fingerprint)
+    print(f"case {r.get('case')}, exported {r.get('exported_at')}, signing key {r['fingerprint']}")
+    print("timestamp token present (check its chain with openssl ts -verify)" if r["timestamped"]
+          else "no trusted timestamp")
+    if r["ok"]:
+        print("signature ok, every file matches the manifest")
+        return 0
+    for problem in r["problems"]:
+        print(f"PROBLEM: {problem}")
+    return 2
+
+
 def cmd_create_key(args, settings: Settings) -> int:
     key = _state(settings).repo.create_agent_key(args.case, args.label, "admin(cli)")
     print(key)
@@ -141,13 +156,23 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--check-only", action="store_true", help="validate settings and exit")
     v = sub.add_parser("verify", help="verify audit hash chains")
     v.add_argument("--case", help="only this case (or _server)")
+    x = sub.add_parser("verify-export", help="check a case export's signature and file hashes")
+    x.add_argument("file")
+    x.add_argument("--fingerprint", help="the signing key fingerprint you expect (from the server audit log)")
     k = sub.add_parser("create-agent-key", help="create an agent key for a case (printed once)")
     k.add_argument("--case", required=True)
     k.add_argument("--label", required=True)
+    b = sub.add_parser("browser-login", help="sign in to a platform in Chrome and hand the session to Switchboard "
+                                             "(run on your desktop with the link from the connection page)")
+    b.add_argument("link")
     args = p.parse_args(argv)
+    if args.cmd == "browser-login":  # runs on the analyst's desktop: no data folder or settings needed
+        from .browser_login import run
+        run(args.link)
+        return 0
     settings = Settings.from_env()
     handlers = {"init": cmd_init, "set-admin-password": cmd_set_password, "serve": cmd_serve, "verify": cmd_verify,
-                "create-agent-key": cmd_create_key}
+                "verify-export": cmd_verify_export, "create-agent-key": cmd_create_key}
     try:
         return handlers[args.cmd](args, settings)
     except SwitchboardError as e:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import secrets as pysecrets
+from datetime import datetime, timezone
 from typing import Any
 
 from . import connectors
@@ -18,6 +19,53 @@ from .util import NotFound, SwitchboardError, sha256_hex, utcnow
 APPROVAL_MODES = ("manual", "batch", "auto")
 HYPOTHESIS_STATUSES = ("open", "supported", "refuted", "inconclusive")
 _CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def parse_expiry(value: str | None) -> str | None:
+    """'' clears; a bare date lasts to the end of that day (UTC); otherwise ISO 8601 with Z or an offset."""
+    v = (value or "").strip()
+    if not v:
+        return None
+    if _DATE.match(v):
+        v += "T23:59:59Z"
+    try:
+        d = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        raise SwitchboardError("Expiry must be a date (2027-03-01) or an ISO 8601 time with Z or an offset.") from None
+    if d.tzinfo is None:
+        raise SwitchboardError("Expiry needs Z or a UTC offset, or give a bare date.")
+    return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+TLP = ("CLEAR", "GREEN", "AMBER", "AMBER+STRICT", "RED")  # FIRST TLP 2.0
+TLP_RULES = {"CLEAR": "may be shared without restriction",
+             "GREEN": "may be shared within the wider community, not published",
+             "AMBER": "share only within the client's organisation and its clients, on a need-to-know basis",
+             "AMBER+STRICT": "share only within the client's organisation, on a need-to-know basis",
+             "RED": "for the named recipients only; do not share it further"}
+
+
+def marking(case: dict) -> str:
+    return " · ".join(x for x in (f"TLP:{case['tlp']}" if case["tlp"] else "",
+                                  "Legally privileged" if case["privileged"] else "") if x)
+
+
+def handling(case: dict) -> str:
+    """What the agent is told about the case's markings. Empty when the case has none."""
+    parts = []
+    if case["tlp"]:
+        parts.append(f"This case is TLP:{case['tlp']}: {TLP_RULES[case['tlp']]}. Mark your report and every excerpt "
+                     f"TLP:{case['tlp']}.")
+    if case["privileged"]:
+        parts.append("The work is legally privileged, done at the direction of counsel: head your report 'Privileged "
+                     "& Confidential, prepared at the direction of counsel', keep it factual, and share it only as "
+                     "counsel instructs.")
+    if case["country"]:
+        parts.append(f"The client's primary country is {case['country_name']} ({case['country']}).")
+    return " ".join(parts)
+
+
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
@@ -58,11 +106,14 @@ class Repo:
     def create_case(self, case_id: str, title: str, approval_mode: str, actor: str) -> dict:
         if not _CASE_ID.match(case_id or ""):
             raise SwitchboardError("Case id may contain letters, digits, '_', '.', '-' (max 64).")
+        if case_id.endswith("."):
+            raise SwitchboardError("Case id must not end with '.' (Windows drops it from folder names).")
         if approval_mode not in APPROVAL_MODES:
             raise SwitchboardError(f"approval_mode must be one of {APPROVAL_MODES}")
         with self.db.tx() as c:
-            if c.execute("SELECT 1 FROM case_ WHERE id=?", (case_id,)).fetchone():
-                raise SwitchboardError(f"Case {case_id} already exists.")
+            same = c.execute("SELECT id FROM case_ WHERE lower(id)=lower(?)", (case_id,)).fetchone()
+            if same:  # Windows and macOS folders ignore case: two such cases would share an evidence folder
+                raise SwitchboardError(f"Case {same[0]} already exists.")
             c.execute("INSERT INTO case_(id, title, approval_mode, policy_json, status, created_at) "
                       "VALUES(?,?,?,?, 'open', ?)", (case_id, title, approval_mode, _j({}), utcnow()))
         self.audit(case_id, "case.created", actor, {"title": title, "approval_mode": approval_mode}, server=True)
@@ -71,21 +122,47 @@ class Repo:
     def _case_row(self, r) -> dict:
         return {"id": r["id"], "title": r["title"], "approval_mode": r["approval_mode"],
                 "policy": _uj(r["policy_json"], {}), "status": r["status"],
-                "created_at": r["created_at"], "closed_at": r["closed_at"]}
+                "created_at": r["created_at"], "closed_at": r["closed_at"], "expires_at": r["expires_at"],
+                "revoke": _uj(r["revoke_json"], []), "purged_at": r["purged_at"],
+                "tlp": r["tlp"], "privileged": bool(r["privileged"]), "country": r["country"]}
+
+    def _case_out(self, r) -> dict:
+        from .countries import COUNTRIES
+        c = self._case_row(r)
+        c["country_name"] = COUNTRIES.get(c["country"]) if c["country"] else None
+        c["marking"] = marking(c)
+        return c
 
     def get_case(self, case_id: str) -> dict:
         r = self.db.conn.execute("SELECT * FROM case_ WHERE id=?", (case_id,)).fetchone()
         if r is None:
             raise NotFound(f"No case {case_id!r}.")
-        return self._case_row(r)
+        return self._case_out(r)
 
     def list_cases(self) -> list[dict]:
-        return [self._case_row(r) for r in self.db.conn.execute("SELECT * FROM case_ ORDER BY created_at")]
+        return [self._case_out(r) for r in self.db.conn.execute("SELECT * FROM case_ ORDER BY created_at")]
 
     def update_case(self, case_id: str, actor: str, *, title: str | None = None,
-                    approval_mode: str | None = None, policy: dict | None = None) -> dict:
+                    approval_mode: str | None = None, policy: dict | None = None,
+                    expires_at: str | None = None, tlp: str | None = None, privileged: bool | None = None,
+                    country: str | None = None) -> dict:
         self.get_case(case_id)
         changes: dict[str, Any] = {}
+        if tlp is not None:  # "" clears, like expires_at and country
+            t = tlp.strip().upper().removeprefix("TLP:") or None
+            if t and t not in TLP:
+                raise SwitchboardError(f"TLP must be one of {', '.join(TLP)}, or blank.")
+            changes["tlp"] = t
+        if privileged is not None:
+            changes["privileged"] = int(bool(privileged))
+        if country is not None:
+            from .countries import COUNTRIES
+            cc = country.strip().upper() or None
+            if cc and cc not in COUNTRIES:
+                raise SwitchboardError("Country must be an ISO 3166-1 two-letter code, such as DE or NZ.")
+            changes["country"] = cc
+        if expires_at is not None:  # None: leave as is; "": clear
+            changes["expires_at"] = parse_expiry(expires_at)
         if approval_mode is not None:
             if approval_mode not in APPROVAL_MODES:
                 raise SwitchboardError(f"approval_mode must be one of {APPROVAL_MODES}")
@@ -104,11 +181,69 @@ class Repo:
                        server=True)
         return self.get_case(case_id)
 
-    def close_case(self, case_id: str, actor: str) -> None:
-        self.get_case(case_id)
+    def close_case(self, case_id: str, actor: str) -> list[dict]:
+        """Close the case, delete every stored sign-in and revoke its agent keys. Returns what the customer should
+        revoke on their side (API clients, tokens, sessions Switchboard was given)."""
+        case = self.get_case(case_id)
+        held = self.db.conn.execute(
+            "SELECT c.id, c.name, c.platform, cr.method FROM connection c JOIN credential cr ON cr.connection_id=c.id "
+            "WHERE c.case_id=? ORDER BY c.name", (case_id,)).fetchall()
+        revoke = case["revoke"] + [{"connection": r["name"], "platform": r["platform"], "auth_method": r["method"]}
+                                   for r in held]
         with self.db.tx() as c:
-            c.execute("UPDATE case_ SET status='closed', closed_at=? WHERE id=?", (utcnow(), case_id))
+            for r in held:
+                self.secrets.delete(f"cred:{r['id']}")
+                c.execute("DELETE FROM credential WHERE connection_id=?", (r["id"],))
+                c.execute("UPDATE connection SET status='needs_reauth', status_detail='case closed: sign-in deleted' "
+                          "WHERE id=?", (r["id"],))
+            keys = c.execute("UPDATE agent_key SET revoked_at=? WHERE case_id=? AND revoked_at IS NULL",
+                             (utcnow(), case_id)).rowcount
+            c.execute("UPDATE case_ SET status='closed', closed_at=COALESCE(closed_at, ?), revoke_json=? WHERE id=?",
+                      (utcnow(), _j(revoke), case_id))
+        if held:
+            self.audit(case_id, "credentials.purged", actor, {"connections": [r["name"] for r in held]}, server=True)
+        if keys:
+            self.audit(case_id, "agent_keys.revoked", actor, {"count": keys}, server=True)
         self.audit(case_id, "case.closed", actor, {}, server=True)
+        return revoke
+
+    def purge_evidence(self, case_id: str, actor: str) -> int:
+        """Delete a closed case's stored results and their key, once it has been exported since it closed. Query
+        metadata, notes, groups and the audit log stay, so the chain of custody still reads end to end."""
+        case = self.get_case(case_id)
+        if case["status"] == "open":
+            raise SwitchboardError("Close the case before purging its evidence.")
+        twin = self.db.conn.execute("SELECT id FROM case_ WHERE id<>? AND lower(rtrim(id, '.'))=lower(rtrim(?, '.'))",
+                                    (case_id, case_id)).fetchone()
+        if twin:
+            raise SwitchboardError(f"Case {twin[0]} shares this case's evidence folder on this system; purging would "
+                                   "delete its evidence too. Purge by hand after checking the folder.")
+        busy = self.db.conn.execute("SELECT COUNT(*) FROM query WHERE case_id=? AND status IN ('queued', 'running')",
+                                    (case_id,)).fetchone()[0]
+        if busy:
+            raise SwitchboardError(f"{busy} queries of this case are still queued or running: wait for them, export "
+                                   "again, then purge.")
+        recs = self.auditor.for_case(case_id).read_all(verify=False)
+        closed = max((i for i, r in enumerate(recs) if r["action"] == "case.closed"), default=-1)
+        done = [r for r in recs[closed + 1:] if r["action"] == "case.export_completed"]
+        last_result = self.db.conn.execute("SELECT MAX(finished_at) FROM query WHERE case_id=?", (case_id,)).fetchone()[0]
+        if not done or (last_result and last_result > done[-1]["ts"]):
+            raise SwitchboardError("Export the case after closing it (and after its last result), then purge: the "
+                                   "export is the only copy left.")
+        n = self.evidence.purge(case_id)
+        with self.db.tx() as c:
+            c.execute("UPDATE case_ SET purged_at=? WHERE id=?", (utcnow(), case_id))
+        self.audit(case_id, "evidence.purged", actor, {"files": n}, server=True)
+        return n
+
+    def expire_cases(self) -> list[str]:
+        """Close open cases whose expiry has passed, exactly as closing them by hand."""
+        due = [r["id"] for r in self.db.conn.execute(
+            "SELECT id FROM case_ WHERE status='open' AND expires_at IS NOT NULL AND expires_at <= ?",
+            (utcnow()[:19] + "Z",))]
+        for cid in due:
+            self.close_case(cid, "system:expiry")
+        return due
 
     # ------------------------------------------------------------------ connections
     def create_connection(self, case_id: str, name: str, platform: str, config: dict, auth_method: str,
@@ -215,6 +350,8 @@ class Repo:
     def put_credential(self, conn_id: int, method: str, secret: dict, actor: str,
                        expires_at: str | None = None) -> None:
         cur = self.get_connection_by_id(conn_id)
+        if self.get_case(cur["case_id"])["status"] != "open":
+            raise SwitchboardError("This case is closed: it can't hold sign-ins any more.")
         ref = f"cred:{conn_id}"
         with self.db.tx() as c:
             self.secrets.put(ref, secret)
@@ -228,8 +365,11 @@ class Repo:
                    {"connection": cur["name"], "method": method, "fields": sorted(secret)}, server=True)
 
     def update_credential_secret(self, conn_id: int, secret: dict) -> None:
-        """Refreshed tokens written back by the gateway (no status change)."""
-        self.secrets.put(f"cred:{conn_id}", secret)
+        """Refreshed tokens written back by the gateway (no status change). A credential deleted meanwhile (the case
+        closed, or the analyst removed it) stays deleted."""
+        with self.db.tx() as c:
+            if c.execute("SELECT 1 FROM credential WHERE connection_id=?", (conn_id,)).fetchone():
+                self.secrets.put(f"cred:{conn_id}", secret)
 
     def get_credential(self, conn_id: int) -> dict | None:
         """Internal: gateway only. Never return this to an agent or render it in the UI."""
@@ -274,6 +414,7 @@ class Repo:
     def resolve_agent_key(self, plaintext: str) -> dict | None:
         if not plaintext or not plaintext.startswith("sbk_"):
             return None
+        self.expire_cases()
         r = self.db.conn.execute("SELECT * FROM agent_key WHERE key_hash=?",
                                  (sha256_hex(plaintext.encode()),)).fetchone()
         if r is None or r["revoked_at"] or (r["expires_at"] and r["expires_at"] <= utcnow()):

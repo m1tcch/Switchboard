@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
-import csv
 import io
 import json
-import zipfile
 from datetime import datetime, timedelta, timezone
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from .. import metrics
+from .. import export, metrics
 from ..engine import rerun_advice
 from ..cases import HYPOTHESIS_STATUSES
-from ..util import NotFound, SwitchboardError, utcnow
+from ..util import NotFound, SwitchboardError, sha256_hex, utcnow
 from . import charts
 
 ACTOR = "admin"
@@ -55,6 +53,7 @@ class Views:
     async def dashboard(self, request: Request) -> Response:
         p = request.query_params
         case_id = p.get("case") or None
+        self.repo.expire_cases()
         if case_id:
             self.repo.get_case(case_id)
         rng = p.get("range") if p.get("range") in self.RANGES else None
@@ -98,8 +97,9 @@ class Views:
         db = self.s.db.conn
         pending = {c["id"]: len(self.s.engine.pending(c["id"])) for c in scope}
         reauth = [dict(r) for r in db.execute(
-            "SELECT case_id, name, platform, status, status_detail FROM connection WHERE status!='ok'"
-            + (" AND case_id=?" if case_id else "") + " ORDER BY case_id, name", (case_id,) if case_id else ())]
+            "SELECT cn.case_id, cn.name, cn.platform, cn.status, cn.status_detail FROM connection cn "
+            "JOIN case_ c ON c.id=cn.case_id WHERE cn.status!='ok' AND c.status='open'"
+            + (" AND cn.case_id=?" if case_id else "") + " ORDER BY case_id, name", (case_id,) if case_id else ())]
         failed = []
         for c in scope:
             recent = self._queries(c["id"], "failed", limit=20)
@@ -236,9 +236,7 @@ class Views:
         q = self._query_row(cid, qid)
         if not q["evidence_sha256"]:
             raise NotFound("This query has no stored evidence.")
-        path = self.s.evidence.path(cid, q["evidence_sha256"])
-        self.s.evidence.load(cid, q["evidence_sha256"])  # re-hash check before serving
-        return Response(path.read_bytes(), media_type="application/json", headers={
+        return Response(self.s.evidence.raw(cid, q["evidence_sha256"]), media_type="application/json", headers={
             "Content-Disposition": f'attachment; filename="{cid}-{qid}-{q["evidence_sha256"][:12]}.json"'})
 
     # ------------------------------------------------------------------ groups
@@ -291,29 +289,11 @@ class Views:
 
     async def export(self, request: Request) -> Response:
         cid = request.path_params["cid"]
-        case = self.repo.get_case(cid)
-        log = self.s.auditor.for_case(cid)
+        self.repo.get_case(cid)
         self.repo.audit(cid, "case.exported", ACTOR, {})  # first, so the exported log and head hash include it
-        v = log.verify()
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            if log.path.exists():
-                z.write(log.path, "audit.jsonl")
-            qs = self._queries(cid, limit=10_000_000)
-            out = io.StringIO()
-            wr = csv.DictWriter(out, fieldnames=QUERY_COLS, extrasaction="ignore")
-            wr.writeheader()
-            wr.writerows(qs)
-            z.writestr("queries.csv", out.getvalue())
-            z.writestr("findings.json", json.dumps(self.repo.list_findings(cid), indent=2, default=str))
-            z.writestr("notes.json", json.dumps(self.repo.list_notes(cid), indent=2, default=str))
-            z.writestr("groups.json", json.dumps(self.repo.list_groups(cid), indent=2, default=str))
-            for sha in sorted({q["evidence_sha256"] for q in qs if q["evidence_sha256"]}):
-                z.write(self.s.evidence.path(cid, sha), f"evidence/{sha}.json")
-            z.writestr("head.json", json.dumps({"case": case, "exported_at": utcnow(), "audit_ok": v["ok"],
-                                                "records": v["records"], "head_hash": v["head_hash"],
-                                                "problems": v["problems"]}, indent=2, default=str))
-        return Response(buf.getvalue(), media_type="application/zip",
+        data = export.build(self.s, cid, self._queries(cid, limit=10_000_000), QUERY_COLS)
+        self.repo.audit(cid, "case.export_completed", ACTOR, {"bytes": len(data), "sha256": sha256_hex(data)})
+        return Response(data, media_type="application/zip",
                         headers={"Content-Disposition": f'attachment; filename="switchboard-{cid}.zip"'})
 
     def routes(self) -> list:

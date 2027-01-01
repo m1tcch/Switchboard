@@ -45,21 +45,21 @@ def record_usage(db, case_id: str, agent_key_id: int | None, tool: str, tokens: 
 # Cache reads default to 10% of input. Family keys price unknown versions. Editable in Settings.
 # shortcut: long-context tiers and time-of-day rates are ignored (the base rate is used); fine for estimates.
 DEFAULT_PRICES = {
-    "claude-fable-5-2": {"input_per_mtok": 8.0, "output_per_mtok": 40.0},
+    "claude-fable-5-2": {"input_per_mtok": 8.0, "output_per_mtok": 40.0, "cache_read_per_mtok": 0.20},
     "claude-fable-5-1": {"input_per_mtok": 10.0, "output_per_mtok": 50.0},
     "claude-fable-5": {"input_per_mtok": 10.0, "output_per_mtok": 50.0},
     "claude-fable": {"input_per_mtok": 8.0, "output_per_mtok": 40.0},
-    "claude-mythos-5-2": {"input_per_mtok": 8.0, "output_per_mtok": 40.0},
+    "claude-mythos-5-2": {"input_per_mtok": 8.0, "output_per_mtok": 40.0, "cache_read_per_mtok": 0.20},
     "claude-mythos-5-1": {"input_per_mtok": 10.0, "output_per_mtok": 50.0},
-    "claude-opus-5-6": {"input_per_mtok": 4.0, "output_per_mtok": 20.0},
-    "claude-opus-5-5": {"input_per_mtok": 4.0, "output_per_mtok": 20.0},
+    "claude-opus-5-6": {"input_per_mtok": 4.0, "output_per_mtok": 20.0, "cache_read_per_mtok": 0.20},
+    "claude-opus-5-5": {"input_per_mtok": 4.0, "output_per_mtok": 20.0, "cache_read_per_mtok": 0.20},
     "claude-opus-5": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
     "claude-opus-4-8": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
     "claude-opus-4-7": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
     "claude-opus-4-6": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
     "claude-opus": {"input_per_mtok": 4.0, "output_per_mtok": 20.0},
-    "claude-sonnet-5-6": {"input_per_mtok": 2.0, "output_per_mtok": 10.0},
-    "claude-sonnet-5-5": {"input_per_mtok": 2.0, "output_per_mtok": 10.0},
+    "claude-sonnet-5-6": {"input_per_mtok": 2.0, "output_per_mtok": 10.0, "cache_read_per_mtok": 0.10},
+    "claude-sonnet-5-5": {"input_per_mtok": 2.0, "output_per_mtok": 10.0, "cache_read_per_mtok": 0.10},
     "claude-sonnet-5": {"input_per_mtok": 2.0, "output_per_mtok": 10.0},
     "claude-sonnet-4-6": {"input_per_mtok": 3.0, "output_per_mtok": 15.0},
     "claude-sonnet": {"input_per_mtok": 2.0, "output_per_mtok": 10.0},
@@ -251,7 +251,21 @@ def summary(db, case_id: str | None = None, connection: str | None = None, group
     rows = q(f"SELECT u.agent_key_id, k.label, u.case_id, u.model, u.tool, COALESCE(u.est_tokens,0), "
              f"COALESCE(u.out_tokens,0), u.ts {ubase} ORDER BY u.ts, u.id", tuple(ua)).fetchall()
     tokens = _token_costs(rows, prices, default)
-    return {"by_status": by_status, "by_platform": by_platform, "by_connection": by_connection,
+    rw, ra = ["1=1"], []
+    for col, val in (("r.case_id", case_id), ("r.agent_key_id", agent_key_id)):
+        if val is not None:
+            rw.append(f"{col}=?")
+            ra.append(val)
+    if since:
+        rw.append("r.ts>=?")
+        ra.append(since)
+    if until:
+        rw.append("r.ts<?")
+        ra.append(until)
+    rep = q("SELECT r.agent_key_id, k.label, r.case_id, r.model, r.input_tokens, r.output_tokens, "
+            "r.cache_read_tokens, r.cache_write_tokens, r.cost_usd FROM reported_usage r "
+            f"LEFT JOIN agent_key k ON k.id=r.agent_key_id WHERE {' AND '.join(rw)} ORDER BY r.id", tuple(ra)).fetchall()
+    return {"reported": _reported(rep, prices, default),"by_status": by_status, "by_platform": by_platform, "by_connection": by_connection,
             "over_time": over_time, "bucket": unit, "top_refusals": top("refused"), "top_errors": top("failed"),
             "duration_ms": {"p50": pct(0.5), "p95": pct(0.95), "count": len(durs)}, "tokens": tokens}
 
@@ -274,6 +288,35 @@ def _fill_buckets(hourly) -> tuple[str, list[dict]]:
         d = out[b[:width]]
         d[st] = d.get(st, 0) + n
     return ("day" if daily else "hour"), list(out.values())
+
+
+def _reported(rows, prices: dict, default: str) -> dict:
+    """Reported usage per agent key. Where the agent's tool reported a cost (Claude Code's cost metric), that is the
+    cost; otherwise its tokens are priced at the model's rates (cache writes at 1.25x input, the 5-minute rate)."""
+    fallback = prices.get(default) or next(iter(prices.values()))
+    agents: dict = {}
+    for kid, label, case_id, model, tin, tout, tcr, tcw, cost in rows:
+        a = agents.setdefault((kid, case_id), {"agent_key_id": kid, "label": label, "case_id": case_id,
+                                               "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
+                                               "cache_write_tokens": 0, "priced_usd": 0.0, "stated_usd": None})
+        found = price_for(prices, model)
+        ri, ro, rc = _rates(found[1] if found else fallback)
+        a["input_tokens"] += tin or 0
+        a["output_tokens"] += tout or 0
+        a["cache_read_tokens"] += tcr or 0
+        a["cache_write_tokens"] += tcw or 0
+        a["priced_usd"] += (tin or 0) * ri + (tout or 0) * ro + (tcr or 0) * rc + (tcw or 0) * ri * 1.25
+        if cost is not None:
+            a["stated_usd"] = (a["stated_usd"] or 0.0) + cost
+    per = []
+    for a in agents.values():
+        a["cost_usd"] = a["stated_usd"] if a["stated_usd"] is not None else a["priced_usd"]
+        per.append(a)
+    per.sort(key=lambda a: -a["cost_usd"])
+    tot = lambda f: sum(a[f] for a in per)  # noqa: E731
+    return {"has_data": bool(per), "cost_usd": tot("cost_usd"), "input_tokens": tot("input_tokens"),
+            "output_tokens": tot("output_tokens"), "cache_read_tokens": tot("cache_read_tokens"),
+            "cache_write_tokens": tot("cache_write_tokens"), "per_agent": per}
 
 
 def _token_costs(rows, prices: dict, default: str) -> dict:

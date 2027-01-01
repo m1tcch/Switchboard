@@ -2,6 +2,23 @@
 
 Versions follow `0.MINOR.PATCH` while Switchboard is in alpha: a new minor version for new features (a platform, a tool, a page), a patch version for fixes and small additions. The version lives in `src/switchboard/__init__.py`; the README badge and this file must match it (a test checks).
 
+## [0.5.0] - 2027-01-01
+
+- CrowdStrike Falcon connector: NG-SIEM CQL search jobs (never live, always stopped after), alert, host and case lookups, OAuth API client sign-in for every cloud including GovCloud, and the Falcon rate-limit wait honoured.
+- SentinelOne connector: PowerQuery through the Long Running Query API (the routing tag echoed, every query finished), threat, agent, alert and activity lookups, API token or console login. `savelookup` and sensitive reads are refused.
+- Velociraptor connector: server-side VQL over collected data through the gRPC API (mTLS API client config), checked against a read-only list of plugins and functions, with every call audited; or GUI sign-in (basic or SSO cookie) for client, flow, hunt and result lookups. Collections stay human-driven.
+- Case lifecycle: closing a case deletes its stored sign-ins and agent keys and lists what to revoke on the customer's side; a case can close itself on a set date.
+- Evidence custody: stored results are encrypted per case; exports are signed (Ed25519), can carry an RFC 3161 timestamp (`SWITCHBOARD_TSA_URL`), and are checked with `switchboard verify-export`; a closed, exported case's results can be purged.
+- Concurrency and rate limits apply per customer platform, shared by every connection and case pointed at it.
+- Optional case markings: TLP, legal privilege and client country, shown in the UI and exports and passed to the agent as a handling note.
+- Large results arrive in pages (500 rows by default); `get_query` takes `columns`, and `limit: 0` returns everything.
+- Every result gains `sb.time` (UTC), `sb.host`, `sb.user` and `sb.ip`, copied from each platform's own fields.
+- Reported token usage: Claude Code's telemetry (OTLP JSON at `/v1/metrics`) or the new `report_usage` tool, shown next to the estimate on the dashboard.
+- Hunt packs (`hunt_packs` tool): ransomware, business email compromise, OAuth consent abuse and web shells, per platform.
+- Browser sign-in helper: *Sign in with a browser* on a connection page, then `switchboard browser-login LINK` on the desktop (`pip install "switchboard[browser]"`).
+- AGENT.md updated: `check_evidence` in place of the removed `record_finding`.
+- New dependency: `grpcio` (Velociraptor). Optional: `playwright` for the browser helper. Database schema version 2: the database is backed up before the upgrade.
+
 ## [0.4.2] - 2027-01-01
 
 - Query lists (dashboard, case history, approvals, query page) show which agent key ran each query.

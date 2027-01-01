@@ -19,13 +19,16 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
-from starlette.responses import RedirectResponse, Response
+from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
 from .. import __version__, connectors, metrics
-from ..cases import APPROVAL_MODES
+from ..cases import APPROVAL_MODES, TLP
+from ..countries import BY_NAME
+from .. import browser_login
+from ..caller import DEFAULT_UA
 from ..util import NotFound, SwitchboardError
 from . import auth, charts
 
@@ -53,6 +56,7 @@ class Web:
         self.templates.env.filters["when"] = when
         self.templates.env.globals["version"] = __version__
         self.pending: dict[int, dict] = {}  # device-code sign-ins in progress, per connection id
+        self.tickets = browser_login.Tickets()
         self.secure = bool(state.settings.tls)
 
     # ------------------------------------------------------------------ plumbing
@@ -62,7 +66,7 @@ class Web:
             "SELECT COUNT(*) FROM query q JOIN case_ c ON c.id=q.case_id "
             "WHERE q.status='pending_approval' AND c.status='open'").fetchone()[0] if sess else 0
         base = {"csrf": sess["csrf"] if sess else None, "platforms": connectors.platforms(),
-                "approval_modes": APPROVAL_MODES, "waiting_total": waiting}
+                "approval_modes": APPROVAL_MODES, "waiting_total": waiting, "tlp_levels": TLP, "countries": BY_NAME}
         return self.templates.TemplateResponse(request, name, {**base, **(ctx or {})}, status_code=status)
 
     def error(self, request: Request, message: str, status: int = 400) -> Response:
@@ -190,22 +194,34 @@ class Web:
 
     # ------------------------------------------------------------------ cases
     async def cases(self, request: Request) -> Response:
+        self.repo.expire_cases()
         return self.render(request, "cases.html", {"cases": self.repo.list_cases()})
 
     async def create_case(self, request: Request, form) -> Response:
         cid = (form.get("case_id") or "").strip()
         self.repo.create_case(cid, (form.get("title") or "").strip(), form.get("approval_mode") or "manual", ACTOR)
+        if form.get("tlp") or form.get("country") or form.get("privileged"):
+            self.repo.update_case(cid, ACTOR, **self.tags_from(form))
         return RedirectResponse(f"/cases/{cid}", 303)
+
+    @staticmethod
+    def tags_from(form) -> dict:
+        out = {"tlp": form.get("tlp"), "country": form.get("country")}
+        if form.get("privileged__present") or form.get("privileged"):
+            out["privileged"] = bool(form.get("privileged"))
+        return out
 
     def policy_fields(self, current: dict | None, inherited: dict | None = None) -> list[dict]:
         labels = {"default_range_hours": "Default time range (hours)", "max_range_days": "Maximum time range (days)",
-                  "concurrency": "Queries at once per connection", "rate_per_min": "Queries per minute per connection"}
+                  "concurrency": "Queries at once per platform", "rate_per_min": "Queries per minute per platform",
+                  "page_rows": "Rows per page returned to the agent"}
         base = inherited or self.s.engine.policy_for({"policy": {}}, None).as_dict()
         return [{"name": n, "label": labels.get(n, n), "value": (current or {}).get(n), "inherit": base[n]}
                 for n in base]
 
     async def case(self, request: Request) -> Response:
         cid = request.path_params["cid"]
+        self.repo.expire_cases()
         case = self.repo.get_case(cid)
         return self.render(request, "case.html", {
             "case": case, "connections": self.repo.list_connections(cid),
@@ -217,12 +233,20 @@ class Web:
     async def case_settings(self, request: Request, form) -> Response:
         cid = request.path_params["cid"]
         self.repo.update_case(cid, ACTOR, title=form.get("title"), approval_mode=form.get("approval_mode"),
-                              policy=self.policy_from(form) or {})
+                              policy=self.policy_from(form) or {}, expires_at=form.get("expires_at"),
+                              **self.tags_from(form))
         return RedirectResponse(f"/cases/{cid}", 303)
 
     async def close_case(self, request: Request, form) -> Response:
         cid = request.path_params["cid"]
         self.repo.close_case(cid, ACTOR)
+        return RedirectResponse(f"/cases/{cid}", 303)
+
+    async def purge_case(self, request: Request, form) -> Response:
+        cid = request.path_params["cid"]
+        if (form.get("confirm") or "").strip() != cid:
+            raise SwitchboardError("Type the case id to confirm the purge.")
+        self.repo.purge_evidence(cid, ACTOR)
         return RedirectResponse(f"/cases/{cid}", 303)
 
     # ------------------------------------------------------------------ connections
@@ -247,6 +271,7 @@ class Web:
             "policy_fields": self.policy_fields(conn["policy"]),
             "probe_json": json.dumps(conn["probe"], indent=2, default=str) if conn["probe"] else None,
             "pending": (self.pending.get(conn["id"]) or {}).get("public"),
+            "browser_cookie_platforms": list(browser_login.COOKIE),
             "default_ua": __import__("switchboard.caller", fromlist=["DEFAULT_UA"]).DEFAULT_UA})
 
     async def update_connection(self, request: Request, form) -> Response:
@@ -307,6 +332,58 @@ class Web:
                 self.repo.audit(conn["case_id"], "credential.signin_failed", ACTOR,
                                 {"connection": conn["name"], "error": str(e)[:500]})
         threading.Thread(target=run, daemon=True, name=f"signin-{conn['id']}").start()
+
+    async def start_browser_login(self, request: Request, form) -> Response:
+        cid, name = request.path_params["cid"], request.path_params["name"]
+        conn = self.repo.get_connection(cid, name)
+        if conn["platform"] not in browser_login.COOKIE:
+            raise SwitchboardError(f"{conn['platform']} has no session cookie sign-in to capture from a browser.")
+        if not conn["config"].get("url"):
+            raise SwitchboardError("This connection has no web address to sign in at: set its URL (GUI or dashboard "
+                                   "mode) first.")
+        link = f"{str(request.base_url).rstrip('/')}/browser-login/{self.tickets.create(conn['id'])}"
+        self.pending[conn["id"]] = {"public": {"status": "waiting for the browser sign-in",
+                                               "helper_command": f"switchboard browser-login {link}"}}
+        self.repo.audit(cid, "credential.browser_login_started", ACTOR, {"connection": name})
+        return RedirectResponse(f"/cases/{cid}/connections/{name}", 303)
+
+    def _ticket_connection(self, request: Request) -> dict | None:
+        conn_id = self.tickets.get(request.path_params["ticket"])
+        conn = self.repo.get_connection_by_id(conn_id) if conn_id is not None else None
+        return conn if conn and self.repo.get_case(conn["case_id"])["status"] == "open" else None
+
+    async def browser_login_info(self, request: Request) -> Response:
+        """For the desktop helper, which has the one-time link but no admin session."""
+        conn = self._ticket_connection(request)
+        if conn is None:
+            return JSONResponse({"error": "expired or unknown sign-in link"}, status_code=404)
+        return JSONResponse({"url": conn["config"]["url"], "platform": conn["platform"], "connection": conn["name"],
+                             "case": conn["case_id"], "user_agent": conn["caller"].get("user_agent") or DEFAULT_UA})
+
+    async def browser_login_done(self, request: Request) -> Response:
+        conn = self._ticket_connection(request)
+        if conn is None:
+            return JSONResponse({"error": "expired or unknown sign-in link"}, status_code=404)
+        cn = connectors.get(conn["platform"])
+        try:
+            body = await request.json()
+            old = (self.repo.get_credential(conn["id"]) or {}).get("secret")
+            inputs = browser_login.cookie_inputs(conn["platform"], body.get("cookies"), old)
+            secret = await run_in_threadpool(cn.sign_in, conn, "session_cookie", inputs,
+                                             self.s.gateway.client_for(conn))
+        except (SwitchboardError, ValueError, AttributeError) as e:
+            self.repo.audit(conn["case_id"], "credential.browser_login_failed", "admin:browser",
+                            {"connection": conn["name"], "error": str(e)[:300]})
+            return JSONResponse({"error": str(e)}, status_code=400)
+        self.tickets.consume(request.path_params["ticket"])
+        if conn["auth_method"] != "session_cookie":
+            self.repo.update_connection(conn["case_id"], conn["name"], ACTOR, auth_method="session_cookie")
+        self.repo.put_credential(conn["id"], "session_cookie", secret, ACTOR)
+        await run_in_threadpool(self._probe, conn)
+        self.pending[conn["id"]] = {"public": {"status": "signed in from the browser"}}
+        self.repo.audit(conn["case_id"], "credential.browser_login_done", ACTOR,
+                        {"connection": conn["name"], "cookies": sorted({c.get("name") for c in body["cookies"]})})
+        return JSONResponse({"ok": True, "status": f"{conn['name']} in case {conn['case_id']} is signed in"})
 
     async def delete_credential(self, request: Request, form) -> Response:
         cid, name = request.path_params["cid"], request.path_params["name"]
@@ -417,12 +494,16 @@ class Web:
             Route("/cases", p(self.create_case, True), methods=["POST"]),
             Route("/cases/{cid}", p(self.case), methods=["GET"]),
             Route("/cases/{cid}/settings", p(self.case_settings, True), methods=["POST"]),
+            Route("/cases/{cid}/purge", p(self.purge_case, True), methods=["POST"]),
             Route("/cases/{cid}/close", p(self.close_case, True), methods=["POST"]),
             Route("/cases/{cid}/connections", p(self.create_connection, True), methods=["POST"]),
             Route("/cases/{cid}/connections/{name}", p(self.connection), methods=["GET"]),
             Route("/cases/{cid}/connections/{name}", p(self.update_connection, True), methods=["POST"]),
             Route("/cases/{cid}/connections/{name}/credential", p(self.credential, True), methods=["POST"]),
             Route("/cases/{cid}/connections/{name}/credential/delete", p(self.delete_credential, True), methods=["POST"]),
+            Route("/cases/{cid}/connections/{name}/browser-login", p(self.start_browser_login, True), methods=["POST"]),
+            Route("/browser-login/{ticket}", self.browser_login_info, methods=["GET"]),
+            Route("/browser-login/{ticket}", self.browser_login_done, methods=["POST"]),
             Route("/cases/{cid}/connections/{name}/probe", p(self.probe, True), methods=["POST"]),
             Route("/cases/{cid}/keys", p(self.keys), methods=["GET"]),
             Route("/cases/{cid}/keys", p(self.create_key, True), methods=["POST"]),
