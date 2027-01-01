@@ -68,6 +68,7 @@ def agg_rows(aggs: dict, path: str = "") -> list[dict]:
 
 class ElasticConnector(Connector):
     platform = "elastic"
+    proxy_mode = "kibana"  # the mode that reaches the cluster through a console proxy with a session cookie
     auth_methods = ("api_key", "basic", "session_cookie")
     tools = {"get_document": "Fetch one document: args {index, id}"}
     languages = ("options.language = dsl (default; query is a JSON search body, options.index required), "
@@ -127,10 +128,14 @@ class ElasticConnector(Connector):
             p = params or {}
             if set(p) - {"path", "method"} or "path" not in p or "method" not in p:
                 raise guard.ReadOnlyViolation("Kibana console proxy call must carry exactly path and method")
-            guard.check_request(str(p["method"]), str(p["path"]), None, body)
+            self._check_inner(str(p["method"]), str(p["path"]), None, body)
             return "kibana.proxy"
-        guard.check_request(method, parts.path + (f"?{parts.query}" if parts.query else ""), params, body)
+        self._check_inner(method, parts.path + (f"?{parts.query}" if parts.query else ""), params, body)
         return "elasticsearch"
+
+    def _check_inner(self, method: str, path: str, params: dict | None, body: Any) -> None:
+        """The read-only check for a request that reaches the search cluster (directly or via the proxy)."""
+        guard.check_request(method, path, params, body)
 
     def check_query(self, query: str, options: dict) -> None:
         lang = options.get("language", "dsl")
@@ -168,10 +173,10 @@ class ElasticConnector(Connector):
     # ------------------------------------------------------------------ transport
     def _es(self, ctx, method: str, path: str, params: dict | None = None, body: Any = None) -> Any:
         cfg = ctx.connection["config"]
-        if cfg["mode"] == "kibana":
+        if cfg["mode"] == self.proxy_mode:
             inner = f"{path}?{urlencode(params)}" if params else path
             r = ctx.http("POST", f"{cfg['url']}{PROXY}", params={"path": inner, "method": method}, json=body,
-                         headers=self._kibana_headers(cfg))
+                         headers=self._proxy_headers(cfg))
         else:
             r = ctx.http(method, f"{cfg['url']}{path}", params=params, json=body)
         try:
@@ -182,8 +187,7 @@ class ElasticConnector(Connector):
             raise SwitchboardError(f"Elastic returned HTTP {r.status_code}: {json.dumps(data)[:1500]}")
         return data
 
-    @staticmethod
-    def _kibana_headers(cfg: dict) -> dict:
+    def _proxy_headers(self, cfg: dict) -> dict:
         return {"kbn-xsrf": "true", "x-elastic-internal-origin": "Kibana", "Origin": cfg["url"],
                 "Referer": f"{cfg['url']}/app/dev_tools"}
 
@@ -304,7 +308,7 @@ class ElasticConnector(Connector):
         if basic:
             headers["Authorization"] = "Basic " + base64.b64encode(f"{basic[0]}:{basic[1]}".encode()).decode()
         if cfg["mode"] == "kibana":
-            headers.update(self._kibana_headers(cfg))
+            headers.update(self._proxy_headers(cfg))
             url = (f"{cfg['url']}{path}" if path.startswith("/internal/")
                    else f"{cfg['url']}{PROXY}?{urlencode({'path': path, 'method': 'POST'})}")
         else:
@@ -375,7 +379,7 @@ class ElasticConnector(Connector):
         if cfg["mode"] == "kibana":
             r = ctx.http("POST", f"{cfg['url']}{PROXY}",
                          params={"path": "/_security/user/_has_privileges", "method": "POST"},
-                         json=PRIV_CHECK_BODY, headers=self._kibana_headers(cfg))
+                         json=PRIV_CHECK_BODY, headers=self._proxy_headers(cfg))
         else:
             r = ctx.http("POST", f"{cfg['url']}/_security/user/_has_privileges", json=PRIV_CHECK_BODY)
         try:
