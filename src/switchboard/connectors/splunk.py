@@ -155,6 +155,16 @@ class SplunkConnector(Connector):
                  "accepted (search, stats, eval, rex, lookup, tstats, ...); commands that write, send data out, "
                  "run code or run other searches (collect, outputlookup, sendemail, rest, map, from, ...) are "
                  "refused. Searches without a specific index= need the analyst's approval.")
+    examples = (
+        {"purpose": "Which indexes and sourcetypes have data", "query": "| tstats count where index=* by index, sourcetype"},
+        {"purpose": "Failed then successful logons per source",
+         "query": "index=wineventlog EventCode IN (4625, 4624) | stats count(eval(EventCode=4625)) AS failed "
+                  "count(eval(EventCode=4624)) AS ok BY src_ip, user | where failed > 10 AND ok > 0"},
+        {"purpose": "New services installed (Windows 7045)",
+         "query": "index=wineventlog EventCode=7045 | stats count BY host, Service_Name, Service_File_Name"},
+        {"purpose": "Rare parent/child process pairs",
+         "query": "index=sysmon EventCode=1 | stats count BY ParentImage, Image | where count < 3"},
+    )
     config_fields = (
         {"name": "url", "label": "URL", "required": True, "placeholder": "https://splunk.example.com:8089",
          "help": "REST API (management port, usually 8089), or Splunk Web (usually 8000) for cookie sign-in."},

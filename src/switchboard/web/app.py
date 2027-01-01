@@ -347,9 +347,7 @@ class Web:
     @staticmethod
     def prices_from(form) -> dict:
         """Price table rows price_model_N / price_in_N / price_out_N (blank model = row removed), or legacy JSON."""
-        from ..metrics import DEFAULT_PRICES
-        if form.get("restore_prices") == "on":
-            return dict(DEFAULT_PRICES)
+        from ..metrics import with_builtin_prices
         if not any(k.startswith("price_model_") for k in form.keys()):
             prices = Web.jfield(form, "model_prices", "Model prices", {})
             if not isinstance(prices, dict) or not all(
@@ -359,11 +357,11 @@ class Web:
         out: dict[str, dict] = {}
         rows = sorted({k.rsplit("_", 1)[1] for k in form.keys() if k.startswith("price_model_")}, key=int)
         for i in rows:
-            model = (form.get(f"price_model_{i}") or "").strip()
+            model = (form.get(f"price_model_{i}") or "").strip().lower()
             if not model:
                 continue
             entry = {}
-            for key, field in (("in", "input_per_mtok"), ("out", "output_per_mtok")):
+            for key, field in (("in", "input_per_mtok"), ("out", "output_per_mtok"), ("cache", "cache_read_per_mtok")):
                 raw = (form.get(f"price_{key}_{i}") or "").strip()
                 if raw:
                     try:
@@ -373,6 +371,8 @@ class Web:
             if "input_per_mtok" not in entry:
                 raise SwitchboardError(f"{model} needs an input price.")
             out[model] = entry
+        if form.get("restore_prices") == "on":
+            return with_builtin_prices(out)
         if not out:
             raise SwitchboardError("Keep at least one model in the price table.")
         return out

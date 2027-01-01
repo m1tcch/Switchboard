@@ -89,6 +89,24 @@ def test_price_lookup_by_reported_model():
     assert metrics.price_for(prices, "claude-opus-5-6[1m]")[0] == "claude-opus-5-6"
     assert metrics.price_for(prices, "claude-opus-7")[0] == "claude-opus"  # unknown version: family price
     assert metrics.price_for(prices, "gpt-something") is None
+    assert metrics.price_for(prices, "claude-opus-5-50")[0] == "claude-opus-5"  # 5-5 must not match 5-50
+    assert metrics.price_for(prices, "claude-opus-4-8-20260601")[0] == "claude-opus-4-8"
+
+
+def test_other_vendor_models_priced():
+    p = metrics.DEFAULT_PRICES
+    for model, key in (("gpt-6.2-sol", "gpt-6.2-sol"), ("openai/gpt-5.4-mini", "gpt-5.4-mini"),
+                       ("glm-5.1", "glm-5.1"), ("deepseek-v4-pro", "deepseek-v4-pro"),
+                       ("kimi-k3.1-pro", "kimi-k3.1-pro"), ("gemini-3.1-pro-preview", "gemini-3.1-pro-preview"),
+                       ("x-ai/grok-4.7", "grok-4.7"), ("qwen3.8-max", "qwen3.8-max")):
+        assert metrics.price_for(p, model)[0] == key, model
+    assert p["deepseek-flash"]["cache_read_per_mtok"] < p["deepseek-flash"]["input_per_mtok"]
+
+
+def test_restore_prices_keeps_own_rows():
+    merged = metrics.with_builtin_prices({"my-model": {"input_per_mtok": 1.0}, "gpt-6.2-sol": {"input_per_mtok": 9.0}})
+    assert merged["my-model"]["input_per_mtok"] == 1.0 and merged["gpt-6.2-sol"]["input_per_mtok"] == 9.0
+    assert "claude-opus-5-6" in merged
 
 
 def test_cost_uses_each_calls_model_and_both_directions(parts, monkeypatch):
