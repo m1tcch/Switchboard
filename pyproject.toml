@@ -17,6 +17,7 @@ dependencies = [
     "jinja2>=3.1",
     "msal>=1.28",
     "keyring>=24",
+    "grpcio>=1.66",  # Velociraptor API (gRPC over mTLS); protobuf is hand-encoded, no protobuf package
 ]
 
 [project.optional-dependencies]
