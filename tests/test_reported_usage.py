@@ -108,3 +108,11 @@ def test_dashboard_shows_reported_spend(home, monkeypatch):
     AgentTools(st).report_usage(agent, input_tokens=1_000_000, output_tokens=0, model="claude-opus-5-6")
     page = c.get("/").text
     assert "reported by agents" in page and "$4.00" in page
+
+
+def test_current_claude_models_use_their_cache_read_price():
+    p = metrics.DEFAULT_PRICES
+    for m in ("claude-opus-5-6", "claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2"):
+        assert p[m]["cache_read_per_mtok"] == 0.20, m
+    for m in ("claude-sonnet-5-6", "claude-sonnet-5-5"):
+        assert p[m]["cache_read_per_mtok"] == 0.10, m

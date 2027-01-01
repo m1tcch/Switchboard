@@ -97,8 +97,9 @@ class Views:
         db = self.s.db.conn
         pending = {c["id"]: len(self.s.engine.pending(c["id"])) for c in scope}
         reauth = [dict(r) for r in db.execute(
-            "SELECT case_id, name, platform, status, status_detail FROM connection WHERE status!='ok'"
-            + (" AND case_id=?" if case_id else "") + " ORDER BY case_id, name", (case_id,) if case_id else ())]
+            "SELECT cn.case_id, cn.name, cn.platform, cn.status, cn.status_detail FROM connection cn "
+            "JOIN case_ c ON c.id=cn.case_id WHERE cn.status!='ok' AND c.status='open'"
+            + (" AND cn.case_id=?" if case_id else "") + " ORDER BY case_id, name", (case_id,) if case_id else ())]
         failed = []
         for c in scope:
             recent = self._queries(c["id"], "failed", limit=20)
