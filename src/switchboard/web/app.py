@@ -200,7 +200,7 @@ class Web:
 
     def policy_fields(self, current: dict | None, inherited: dict | None = None) -> list[dict]:
         labels = {"default_range_hours": "Default time range (hours)", "max_range_days": "Maximum time range (days)",
-                  "concurrency": "Queries at once per connection", "rate_per_min": "Queries per minute per connection"}
+                  "concurrency": "Queries at once per platform", "rate_per_min": "Queries per minute per platform"}
         base = inherited or self.s.engine.policy_for({"policy": {}}, None).as_dict()
         return [{"name": n, "label": labels.get(n, n), "value": (current or {}).get(n), "inherit": base[n]}
                 for n in base]

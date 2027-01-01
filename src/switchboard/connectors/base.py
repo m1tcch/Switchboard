@@ -67,6 +67,12 @@ class Connector:
         url = config.get("url")
         return {urlsplit(url).hostname.lower()} if url else set()
 
+    def instance_key(self, config: dict) -> str | None:
+        """Which customer platform this reaches. Connections with the same key share one concurrency and rate limit,
+        across cases. None: the connection keeps its own limit (a shared SaaS host whose tenant isn't in the config)."""
+        hosts = self.base_hosts(config)
+        return f"{self.platform}:{','.join(sorted(hosts))}" if hosts else None
+
     # --- query side
     def check_query(self, query: str, options: dict) -> None:
         pass

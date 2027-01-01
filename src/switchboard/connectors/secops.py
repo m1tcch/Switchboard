@@ -158,6 +158,9 @@ class SecOpsConnector(Connector):
     def base_hosts(self, config: dict) -> set[str]:
         return {self._host(config)}
 
+    def instance_key(self, config: dict) -> str | None:
+        return f"secops:{config.get('project_id')}/{config.get('instance_id')}"  # googleapis.com hosts are shared
+
     def _instance(self, cfg: dict) -> str:
         return (f"https://{self._host(cfg)}/{cfg['api_version']}/projects/{cfg['project_id']}/locations/"
                 f"{cfg['region']}/instances/{cfg['instance_id']}")

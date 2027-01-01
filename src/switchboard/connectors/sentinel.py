@@ -191,6 +191,9 @@ class SentinelConnector(Connector):
     def base_hosts(self, config: dict) -> set[str]:
         return {"graph.microsoft.com", "api.loganalytics.io", "management.azure.com"}
 
+    def instance_key(self, config: dict) -> str | None:
+        return f"sentinel:{config['workspace_id']}" if config.get("workspace_id") else None  # Microsoft hosts are shared
+
     @staticmethod
     def _arm_ws(cfg: dict) -> str:
         if not (cfg["subscription_id"] and cfg["resource_group"] and cfg["workspace_name"]):
