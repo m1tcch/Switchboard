@@ -23,7 +23,7 @@ def parts(home):
     db = Database(home.home / "switchboard.db")
     secrets = SecretStore(db.conn, b"m" * 32, db.lock)
     auditor = Auditor(home.home, secrets)
-    evidence = EvidenceStore(home.home / "evidence")
+    evidence = EvidenceStore(home.home / "evidence", secrets)
     repo = Repo(db, secrets, auditor, evidence)
     return SimpleNamespace(db=db, secrets=secrets, auditor=auditor, evidence=evidence, repo=repo,
                            settings=home)

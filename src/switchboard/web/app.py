@@ -227,6 +227,13 @@ class Web:
         self.repo.close_case(cid, ACTOR)
         return RedirectResponse(f"/cases/{cid}", 303)
 
+    async def purge_case(self, request: Request, form) -> Response:
+        cid = request.path_params["cid"]
+        if (form.get("confirm") or "").strip() != cid:
+            raise SwitchboardError("Type the case id to confirm the purge.")
+        self.repo.purge_evidence(cid, ACTOR)
+        return RedirectResponse(f"/cases/{cid}", 303)
+
     # ------------------------------------------------------------------ connections
     async def create_connection(self, request: Request, form) -> Response:
         cid = request.path_params["cid"]
@@ -419,6 +426,7 @@ class Web:
             Route("/cases", p(self.create_case, True), methods=["POST"]),
             Route("/cases/{cid}", p(self.case), methods=["GET"]),
             Route("/cases/{cid}/settings", p(self.case_settings, True), methods=["POST"]),
+            Route("/cases/{cid}/purge", p(self.purge_case, True), methods=["POST"]),
             Route("/cases/{cid}/close", p(self.close_case, True), methods=["POST"]),
             Route("/cases/{cid}/connections", p(self.create_connection, True), methods=["POST"]),
             Route("/cases/{cid}/connections/{name}", p(self.connection), methods=["GET"]),

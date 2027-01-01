@@ -119,14 +119,14 @@ curl -s http://127.0.0.1:8765/api/v1/status -H "Authorization: Bearer $SWITCHBOA
 | **Query controls** | Agent-set time ranges (ISO 8601 or `-24h`/`-7d`), a default range and a maximum span, concurrency and rate limits per connection, costly-query detection (for example Sentinel Basic/Auxiliary tables). Each can be set globally, per case or per connection |
 | **Approvals** | Manual, batch or auto per case, overridable per connection. One inbox at `/approvals` for every open case, with a count in the top bar. Approve or reject single queries, whole batches or everything in a case, with notes |
 | **Reruns** | A failed query can be rerun as-is from its page or in bulk from the history, when the error wasn't the query's fault: timeouts, network errors, a busy platform, a restart, or an expired sign-in once you've signed in again. Query errors such as bad syntax go back to the agent |
-| **Evidence** | Every result stored as content-addressed JSON with SHA-256. Findings live in the agent's report, not in Switchboard: `check_evidence` verifies the query, row and exact values a claim cites, and logs the check |
+| **Evidence** | Every result stored as content-addressed JSON with SHA-256, encrypted at rest with a key per case (AES-256-GCM, key in the secret store). Findings live in the agent's report, not in Switchboard: `check_evidence` verifies the query, row and exact values a claim cites, and logs the check |
 | **Audit** | Per-case and server HMAC hash chains. Every tool call, HTTP request, refusal, approval and sign-in is recorded. `switchboard verify` checks them |
 | **Investigation tree** | Nested groups (hypothesis, phase, system, topic) holding queries and notes. Rename, move, merge, and set hypothesis status |
 | **Dashboards** | Updates itself every 10 seconds. Success rate, query time (median and p95), volume, what needs you (approvals, connections to sign in to, failures you can rerun), a patch-panel view per open case showing which agents and connections are plugged in and which lines carry traffic right now, a case overview and recent queries. Charts: queries over time, outcome by platform, cumulative cost, cost by model and by agent key, rows by connection, all with a table view |
 | **Cost estimates** | Priced at the model the agent reports (`status(model=…)`, an `X-Switchboard-Model` header, or the model set on its key), with built-in list prices (including cache reads) for Claude, OpenAI GPT, Google Gemini, xAI Grok, DeepSeek, Z.ai GLM, Moonshot Kimi, Mistral and Qwen, which you can edit in Settings and add to. Vendor prefixes such as `openrouter/…` are ignored when matching. On an existing install, click "Add back the built-in prices" in Settings to get the new vendors; your own rows are kept. Three parts: results the agent read, calls it wrote, and context re-read on later turns. Estimates only: Switchboard can't see the agent's own reasoning or other tools |
 | **Caller identity** | Configurable User-Agent (Chrome by default), client hints and extra headers per connection |
 | **Case lifecycle** | Closing a case deletes every sign-in it stored and revokes its agent keys, then lists what the customer should revoke on their side. A case can carry an expiry date and closes itself the same way when it passes |
-| **Export** | Per-case zip: audit log, evidence files, queries CSV, notes, groups, findings recorded by older versions, and the audit head hash |
+| **Export** | Per-case zip: audit log, evidence files, queries CSV, notes, groups, findings recorded by older versions, and the audit head hash. A manifest lists every file's SHA-256 and is signed with the server's Ed25519 key; set `SWITCHBOARD_TSA_URL` to add an RFC 3161 trusted timestamp (only the hash is sent). `switchboard verify-export FILE` checks it. After a case closes: export, then purge its stored results and their key |
 
 ## Platforms
 
@@ -160,11 +160,12 @@ curl -s http://127.0.0.1:8765/api/v1/status -H "Authorization: Bearer $SWITCHBOA
 | `SWITCHBOARD_TLS_CERT` / `SWITCHBOARD_TLS_KEY` | none | TLS; required off loopback |
 | `SWITCHBOARD_ALLOWED_HOSTS` | loopback only | Extra Host header values to accept (central hosting) |
 | `SWITCHBOARD_MASTER_KEY` / `SWITCHBOARD_MASTER_KEY_FILE` | OS keyring | Master key source |
+| `SWITCHBOARD_TSA_URL` | none | RFC 3161 timestamp authority for exports, for example `http://timestamp.digicert.com` or `https://freetsa.org/tsr`. Only the manifest hash is sent |
 | `SWITCHBOARD_ALLOW_PLAINTEXT_IN_CONTAINER` | off | Allow plain HTTP off loopback (containers with ports bound to 127.0.0.1) |
 
 Time policy defaults: a 24 h range when the agent sets none, 30 days maximum, 2 concurrent queries and 30 queries a minute per connection. You can change them in Settings, per case, or per connection. Rows and result size are not capped.
 
-**Commands:** `switchboard init [--key-file PATH]` · `serve [--check-only]` · `set-admin-password` · `verify [--case ID]` (exit code 2 if tampered) · `create-agent-key --case ID --label NAME`
+**Commands:** `switchboard init [--key-file PATH]` · `serve [--check-only]` · `set-admin-password` · `verify [--case ID]` (exit code 2 if tampered) · `verify-export FILE [--fingerprint HEX]` · `create-agent-key --case ID --label NAME`
 
 ## Roadmap
 

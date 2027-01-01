@@ -92,7 +92,7 @@ class Repo:
         return {"id": r["id"], "title": r["title"], "approval_mode": r["approval_mode"],
                 "policy": _uj(r["policy_json"], {}), "status": r["status"],
                 "created_at": r["created_at"], "closed_at": r["closed_at"], "expires_at": r["expires_at"],
-                "revoke": _uj(r["revoke_json"], [])}
+                "revoke": _uj(r["revoke_json"], []), "purged_at": r["purged_at"]}
 
     def get_case(self, case_id: str) -> dict:
         r = self.db.conn.execute("SELECT * FROM case_ WHERE id=?", (case_id,)).fetchone()
@@ -153,6 +153,22 @@ class Repo:
             self.audit(case_id, "agent_keys.revoked", actor, {"count": keys}, server=True)
         self.audit(case_id, "case.closed", actor, {}, server=True)
         return revoke
+
+    def purge_evidence(self, case_id: str, actor: str) -> int:
+        """Delete a closed case's stored results and their key, once it has been exported since it closed. Query
+        metadata, notes, groups and the audit log stay, so the chain of custody still reads end to end."""
+        case = self.get_case(case_id)
+        if case["status"] == "open":
+            raise SwitchboardError("Close the case before purging its evidence.")
+        actions = [r["action"] for r in self.auditor.for_case(case_id).read_all(verify=False)]
+        closed = max((i for i, a in enumerate(actions) if a == "case.closed"), default=-1)
+        if "case.exported" not in actions[closed + 1:]:
+            raise SwitchboardError("Export the case after closing it, then purge: the export is the only copy left.")
+        n = self.evidence.purge(case_id)
+        with self.db.tx() as c:
+            c.execute("UPDATE case_ SET purged_at=? WHERE id=?", (utcnow(), case_id))
+        self.audit(case_id, "evidence.purged", actor, {"files": n}, server=True)
+        return n
 
     def expire_cases(self) -> list[str]:
         """Close open cases whose expiry has passed, exactly as closing them by hand."""
