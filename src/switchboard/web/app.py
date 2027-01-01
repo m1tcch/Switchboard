@@ -25,7 +25,8 @@ from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
 from .. import __version__, connectors, metrics
-from ..cases import APPROVAL_MODES
+from ..cases import APPROVAL_MODES, TLP
+from ..countries import BY_NAME
 from ..util import NotFound, SwitchboardError
 from . import auth, charts
 
@@ -62,7 +63,7 @@ class Web:
             "SELECT COUNT(*) FROM query q JOIN case_ c ON c.id=q.case_id "
             "WHERE q.status='pending_approval' AND c.status='open'").fetchone()[0] if sess else 0
         base = {"csrf": sess["csrf"] if sess else None, "platforms": connectors.platforms(),
-                "approval_modes": APPROVAL_MODES, "waiting_total": waiting}
+                "approval_modes": APPROVAL_MODES, "waiting_total": waiting, "tlp_levels": TLP, "countries": BY_NAME}
         return self.templates.TemplateResponse(request, name, {**base, **(ctx or {})}, status_code=status)
 
     def error(self, request: Request, message: str, status: int = 400) -> Response:
@@ -196,7 +197,16 @@ class Web:
     async def create_case(self, request: Request, form) -> Response:
         cid = (form.get("case_id") or "").strip()
         self.repo.create_case(cid, (form.get("title") or "").strip(), form.get("approval_mode") or "manual", ACTOR)
+        if form.get("tlp") or form.get("country") or form.get("privileged"):
+            self.repo.update_case(cid, ACTOR, **self.tags_from(form))
         return RedirectResponse(f"/cases/{cid}", 303)
+
+    @staticmethod
+    def tags_from(form) -> dict:
+        out = {"tlp": form.get("tlp"), "country": form.get("country")}
+        if form.get("privileged__present") or form.get("privileged"):
+            out["privileged"] = bool(form.get("privileged"))
+        return out
 
     def policy_fields(self, current: dict | None, inherited: dict | None = None) -> list[dict]:
         labels = {"default_range_hours": "Default time range (hours)", "max_range_days": "Maximum time range (days)",
@@ -219,7 +229,8 @@ class Web:
     async def case_settings(self, request: Request, form) -> Response:
         cid = request.path_params["cid"]
         self.repo.update_case(cid, ACTOR, title=form.get("title"), approval_mode=form.get("approval_mode"),
-                              policy=self.policy_from(form) or {}, expires_at=form.get("expires_at"))
+                              policy=self.policy_from(form) or {}, expires_at=form.get("expires_at"),
+                              **self.tags_from(form))
         return RedirectResponse(f"/cases/{cid}", 303)
 
     async def close_case(self, request: Request, form) -> Response:
