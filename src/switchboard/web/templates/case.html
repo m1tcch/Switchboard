@@ -15,6 +15,19 @@
   </tbody></table>
   <p class="meta">API clients and tokens: ask the customer to delete them. Session cookies and device-code sign-ins: they run out on their own, or sign out on the platform.</p>{% endif %}
 </div>
+{% if case.purged_at %}
+<p class="callout" role="status">Evidence purged {{ case.purged_at|when }}: stored results and their key are deleted. Query records, notes and the audit log remain.</p>
+{% else %}
+<h2>Export, then purge</h2>
+<p><a class="button" href="/cases/{{ case.id }}/export">Download signed export</a></p>
+<form method="post" action="/cases/{{ case.id }}/purge" class="grid"
+      onsubmit="return confirm('Delete every stored result of this case and its encryption key? The export becomes the only copy. This cannot be undone.')">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="purgeconfirm">Type the case id to purge its evidence</label>
+  <input id="purgeconfirm" name="confirm" autocomplete="off" placeholder="{{ case.id }}">
+  <span></span><button class="danger">Purge evidence</button>
+</form>
+{% endif %}
 {% endif %}
 <div class="board-wrap">{{ board_svg|safe }}</div>
 <p class="tabs">
