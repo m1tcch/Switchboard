@@ -161,10 +161,11 @@ def price_for(prices: dict, model: str | None) -> tuple[str, dict] | None:
     m = model.strip().lower()
     i = m.find("claude-")
     m = m[i:] if i > 0 else m.rsplit("/", 1)[-1]  # us.anthropic.claude-..., openai/gpt-..., x-ai/grok-...
-    if m in prices:
-        return m, prices[m]
+    lower = {k.lower(): k for k in prices}  # rows typed in Settings or old tables may have capitals
+    if m in lower:
+        return lower[m], prices[lower[m]]
     # claude-opus-5-5 prices claude-opus-5-5-20260601 and claude-opus-5-5[1m], never claude-opus-5-50
-    keys = [k for k in prices if m.startswith(k.lower()) and not m[len(k)].isalnum()]
+    keys = [k for lk, k in lower.items() if len(m) > len(lk) and m.startswith(lk) and not m[len(lk)].isalnum()]
     k = max(keys, key=len, default=None)
     return (k, prices[k]) if k else None
 
