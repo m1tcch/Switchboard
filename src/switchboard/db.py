@@ -52,11 +52,11 @@ CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, case_id TEXT, agent_key
 
 MIGRATIONS = [("usage", "model", "TEXT"), ("usage", "out_tokens", "INTEGER DEFAULT 0"), ("agent_key", "model", "TEXT"),
               ("query", "rerun_of", "TEXT"), ("query", "requested_time_json", "TEXT"),
-              ("query", "error_kind", "TEXT")]
+              ("query", "error_kind", "TEXT"), ("case_", "expires_at", "TEXT"), ("case_", "revoke_json", "TEXT")]
 
 
 # Bump when SCHEMA or MIGRATIONS change: a data folder below it is backed up before it is upgraded.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 log = logging.getLogger("switchboard")
 
 

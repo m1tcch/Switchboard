@@ -55,6 +55,7 @@ class Views:
     async def dashboard(self, request: Request) -> Response:
         p = request.query_params
         case_id = p.get("case") or None
+        self.repo.expire_cases()
         if case_id:
             self.repo.get_case(case_id)
         rng = p.get("range") if p.get("range") in self.RANGES else None
