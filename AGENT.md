@@ -23,7 +23,8 @@ analyst for approval when the case requires it, and logs everything. You never s
 ## Workflow
 
 1. `status` first: confirm the case, the connections, their query languages, lookups and time policy.
-2. Discover before you query (`describe`: indices and fields, tables) and don't guess field names.
+2. Discover before you query (`describe`: indices and fields, tables) and don't guess field names. For a known
+   incident type, `hunt_packs` gives a ready-made batch: check its index and field names against `describe`.
 3. Organise the work: `create_group` per hypothesis, phase or system (for example "Initial access",
    "SystemA", "CVE-2026-1234 abuse") and pass `group_id` on queries and notes.
 4. Every query gets a precise `purpose` and a time range (`time_from` / `time_to`, ISO 8601 with timezone, or
