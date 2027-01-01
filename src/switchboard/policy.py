@@ -19,6 +19,7 @@ class Policy:
     max_range_days: int = 30
     concurrency: int = 2
     rate_per_min: int = 30
+    page_rows: int = 500  # rows returned per call when the agent sets no limit; get_query pages through the rest
 
     @classmethod
     def merge(cls, *overrides: dict | None) -> "Policy":
