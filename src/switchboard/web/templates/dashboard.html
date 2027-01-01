@@ -40,6 +40,7 @@
   <div class="card"><div class="n">{{ '{:,}'.format(s.duration_ms.p50) if s.duration_ms.p50 is not none else '—' }} ms</div><div class="l">median query time · p95 {{ '{:,}'.format(s.duration_ms.p95) if s.duration_ms.p95 is not none else '—' }} ms</div></div>
   <div class="card"><div class="n">{{ '{:,}'.format(t.total) }} / {{ '{:,}'.format(t.out_total) }}</div><div class="l">est. tokens to / from agents</div></div>
   <div class="card"><div class="n">${{ '%.2f'|format(t.cost_with_context_usd) }}</div><div class="l">est. cost · ${{ '%.2f'|format(t.cost_usd) }} without context re-reads</div></div>
+  {% if s.reported.has_data %}<div class="card"><div class="n">${{ '%.2f'|format(s.reported.cost_usd) }}</div><div class="l">reported by agents · {{ '{:,}'.format(s.reported.input_tokens + s.reported.cache_read_tokens + s.reported.cache_write_tokens) }} in / {{ '{:,}'.format(s.reported.output_tokens) }} out</div></div>{% endif %}
 </div>
 
 <section class="attention">
@@ -101,6 +102,8 @@ Switchboard can't see the agent's own reasoning, other tools, or the user's mess
 <td>${{ '%.4f'|format(r.in_cost_usd) }}</td><td>${{ '%.4f'|format(r.out_cost_usd) }}</td><td>${{ '%.4f'|format(r.context_cost_usd) }}</td></tr>{% endfor %}</tbody></table>
 <table><thead><tr><th>Agent key</th><th>Case</th><th>Tokens to agent</th><th>Tokens from agent</th><th>Est. cost</th></tr></thead>
 <tbody>{% for r in t.per_agent %}<tr><td>{{ r.label }}</td><td>{{ r.case_id }}</td><td>{{ '{:,}'.format(r.tokens) }}</td><td>{{ '{:,}'.format(r.out_tokens) }}</td><td>${{ '%.4f'|format(r.cost_usd + r.context_cost_usd) }}</td></tr>{% endfor %}</tbody></table>
+{% if s.reported.has_data %}<table><thead><tr><th>Agent key</th><th>Case</th><th>Input</th><th>Cache read</th><th>Cache write</th><th>Output</th><th>Reported cost</th></tr></thead>
+<tbody>{% for r in s.reported.per_agent %}<tr><td>{{ r.label }}</td><td>{{ r.case_id }}</td><td>{{ '{:,}'.format(r.input_tokens) }}</td><td>{{ '{:,}'.format(r.cache_read_tokens) }}</td><td>{{ '{:,}'.format(r.cache_write_tokens) }}</td><td>{{ '{:,}'.format(r.output_tokens) }}</td><td>${{ '%.4f'|format(r.cost_usd) }}{% if r.stated_usd is none %} (priced){% endif %}</td></tr>{% endfor %}</tbody></table>{% endif %}
 </details>
 <div class="charts">
   <div class="chart"><h2>Top refusals</h2><table>{% for r in s.top_refusals %}<tr><td>{{ r.reason }}</td><td>{{ r.count }}</td></tr>{% else %}<tr><td>None</td></tr>{% endfor %}</table></div>
