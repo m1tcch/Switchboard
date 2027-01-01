@@ -212,3 +212,10 @@ def test_switchboard_svg_draws_cords_lamps_and_labels():
     assert 'href="/cases/IR-1/connections/splunk-prod"' in svg
     empty = charts.switchboard({"case": {"id": "IR-2", "title": ""}, "agents": [], "lines": []})
     assert "No connections yet" in empty and "No agent keys" in empty
+
+
+def test_price_keys_match_whatever_their_case():
+    prices = {"GLM-4.5": {"input_per_mtok": 1.0, "output_per_mtok": 2.0}}
+    assert metrics.price_for(prices, "glm-4.5")[0] == "GLM-4.5"
+    assert metrics.price_for(prices, "z-ai/GLM-4.5-air")[0] == "GLM-4.5"
+    assert metrics.price_for(prices, "glm-4.50") is None

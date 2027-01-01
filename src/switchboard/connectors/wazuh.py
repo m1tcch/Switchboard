@@ -56,10 +56,14 @@ WRITE_ACTIONS = ("active-response:command", "agent:delete", "agent:restart", "ag
                  "security:update", "security:create", "security:delete")
 PPL_BLOCKED = ("ad", "kmeans", "ml", "join", "lookup", "append", "appendcols", "subquery")
 _STRINGS = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`")
+FIELD_NAME = re.compile(r"[A-Za-z0-9_@][A-Za-z0-9_@.\-]*")  # the time field is pasted into a backtick-quoted where
 
 
 def _check_ppl(query: str) -> None:
     q = (query or "").strip()
+    for s in _STRINGS.finditer(q):  # the lexer may honour \` or `` inside a name; the stripper above would not
+        if s.group().startswith("`") and ("\\" in s.group() or q[s.end():s.end() + 1] == "`"):
+            raise Refused("guard", "PPL field names in backticks may not contain a backslash or doubled backticks")
     bare = _STRINGS.sub("''", q)
     if "[" in bare or "]" in bare:
         raise Refused("guard", "PPL subsearches ([ ... ]) are not allowed: they escape the time range")
@@ -189,6 +193,9 @@ class WazuhConnector(ElasticConnector):
             raise Refused("guard", f"options.language must be one of {LANGUAGES} for Wazuh")
         if lang == "ppl":
             _check_ppl(query)
+            tf = options.get("time_field")
+            if tf is not None and not FIELD_NAME.fullmatch(str(tf)):
+                raise Refused("guard", "options.time_field must be a plain field name (letters, digits, _ @ . -)")
             return
         super().check_query(query, {"index": DEFAULT_INDEX, **options})
 

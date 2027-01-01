@@ -20,6 +20,7 @@ class FakeWazuh:
 
     def __init__(self, roles=("readall",)):
         self.requests = []
+        self.ppl_body = None
         self.mints = 0
         self.roles = list(roles)
         self.valid_tokens = set()
@@ -150,6 +151,10 @@ def test_queries_allowed(query, options):
     ("stats count() by rule.id", {"language": "ppl"}),
     ("FROM wazuh-alerts-* | LIMIT 1", {"language": "esql"}),
     ("DELETE FROM wazuh-alerts-*", {"language": "sql"}),
+    # backslash-escaped backtick would hide a join/ml from the string stripper
+    ("source=wazuh-alerts-* | fields `a\\`'` | ml action=train | eval z = '1'", {"language": "ppl"}),
+    ("source=wazuh-alerts-* | fields `a``b` | head 1", {"language": "ppl"}),
+    ("source=wazuh-alerts-* | head 1", {"language": "ppl", "time_field": "timestamp` >= '1970-01-01' or `timestamp"}),
 ])
 def test_queries_refused(query, options):
     with pytest.raises(Refused):
@@ -179,6 +184,13 @@ def test_ppl_gets_time_bounds_and_rows(parts, fake):
     assert out["rows"] == [{"rule.id": "60106", "count()": 12}, {"rule.id": "5715", "count()": 3}]
     assert fake.ppl_body == {"query": "source=wazuh-alerts-* | where `timestamp` >= '2026-12-30 00:00:00' and "
                                       "`timestamp` <= '2026-12-31 00:00:00' | stats count() by rule.id"}
+
+
+def test_ppl_time_field_injection_cannot_reach_the_platform(parts, fake):
+    eng, agent, _ = make(parts, fake)
+    out = eng.submit(agent, "wz", "source=wazuh-alerts-* | head 1", "p", "-1h",
+                     options={"language": "ppl", "time_field": "timestamp` >= '1970-01-01' or `timestamp"})
+    assert out["status"] == "refused" and fake.ppl_body is None
 
 
 def test_dashboard_login_keeps_cookie_only_and_proxies(parts, fake):
