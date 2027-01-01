@@ -7,5 +7,4 @@
     {% for o in all_groups %}<option value="{{ o.id }}" {% if o.id == q.group_id %}selected{% endif %}>{{ o.id }} {{ o.name }}</option>{% endfor %}</select>
   <button class="secondary">Move</button></form></td></tr>
 {% endfor %}</tbody></table>{% endif %}
-{% for f in node.findings %}<p>Finding <a href="/cases/{{ case.id }}/findings">{{ f.id }}</a> ({{ f.status }}): {{ f.statement }}</p>{% endfor %}
 {% for n in node.notes %}<p class="meta">Note {{ n.id }}: {{ n.text }}</p>{% endfor %}

@@ -100,16 +100,6 @@ def test_query_detail_and_history(client, state):
     assert client.get("/cases/C1/queries/Q-999999").status_code == 404
 
 
-def test_findings_review(client, state):
-    state.repo.update_case("C1", "admin", approval_mode="auto")
-    q = state.engine.submit(state.agent, "c1", "users", "p")
-    fid = state.repo.record_finding("C1", None, "users seen", [{"query_id": q["query_id"], "row": 0,
-                                                               "fields": {"q": "users"}}], "agent")
-    assert "users seen" in client.get("/cases/C1/findings").text
-    r = client.post(f"/cases/C1/findings/{fid}/review", data={"csrf": client.csrf, "decision": "confirmed", "note": ""})
-    assert r.status_code == 303 and state.repo.list_findings("C1")[0]["status"] == "confirmed"
-
-
 def test_export_contains_head_hash(client, state):
     state.repo.update_case("C1", "admin", approval_mode="auto")
     q = state.engine.submit(state.agent, "c1", "users", "p")

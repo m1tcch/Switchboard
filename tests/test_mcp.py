@@ -71,15 +71,16 @@ def test_case2_cannot_read_case1_rows(state):
     assert t.list_queries(a2)["queries"] == []
 
 
-def test_record_finding_verifies_citations(state):
+def test_check_evidence_verifies_without_storing(state):
     t = AgentTools(state)
     a = agent(state, "CASE1")
     q = t.query(a, "c1", "users", "p")
-    g = t.create_group(a, "hypothesis", "H1")
-    with pytest.raises(SwitchboardError):
-        t.record_finding(a, g["id"], "wrong", [{"query_id": q["query_id"], "row": 0, "fields": {"q": "nope"}}])
-    ok = t.record_finding(a, g["id"], "right", [{"query_id": q["query_id"], "row": 0, "fields": {"q": "users"}}])
-    assert ok["finding_id"] == "F-0001"
+    bad = t.check_evidence(a, [{"query_id": q["query_id"], "row": 0, "fields": {"q": "nope"}}])
+    assert bad["ok"] is False and "not" in bad["errors"][0]
+    ok = t.check_evidence(a, [{"query_id": q["query_id"], "row": 0, "fields": {"q": "users"}}])
+    assert ok["ok"] is True and ok["verified"][0]["evidence_sha256"]
+    assert state.db.conn.execute("SELECT COUNT(*) FROM finding").fetchone()[0] == 0
+    assert not hasattr(t, "record_finding")
 
 
 def test_usage_recorded_for_non_query_tools(state):
@@ -154,7 +155,7 @@ def test_query_tool_end_to_end_auto(server, state):
             return names, res, st
 
     names, res, st = asyncio.run(run())
-    assert {"status", "query", "get_query", "record_finding", "create_group", "submit_batch"} <= names
+    assert {"status", "query", "get_query", "check_evidence", "create_group", "submit_batch"} <= names
     data = res.structured_content if res.structured_content is not None else json.loads(res.content[0].text)
     assert data["status"] == "succeeded" and data["rows"][0]["q"] == "users"
     sdata = st.structured_content or json.loads(st.content[0].text)

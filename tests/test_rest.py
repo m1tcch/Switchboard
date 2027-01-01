@@ -38,7 +38,7 @@ def test_rest_requires_key(api):
 def test_rest_listing_describes_tools(api, state):
     r = api.get("/api/v1", headers=h(state))
     tools = r.json()["tools"]
-    assert r.status_code == 200 and {"status", "query", "get_query", "record_finding"} <= set(tools)
+    assert r.status_code == 200 and {"status", "query", "get_query", "check_evidence"} <= set(tools) and "record_finding" not in tools
     assert "purpose" in tools["query"]["params"] and tools["query"]["params"]["purpose"]["required"] is True
     assert "instructions" in r.json()
 
