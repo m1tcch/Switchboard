@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import json
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from markupsafe import Markup, escape
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -21,14 +24,25 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
-from .. import connectors
+from .. import connectors, metrics
 from ..cases import APPROVAL_MODES
 from ..util import NotFound, SwitchboardError
-from . import auth
+from . import auth, charts
 
 HERE = Path(__file__).parent
 ACTOR = "admin"
 
+
+
+def when(ts: str | None) -> Markup:
+    """A stored UTC timestamp as '01 Jan 02:05' in a <time> element; the full value is on hover."""
+    if not ts:
+        return Markup("—")
+    try:
+        d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except ValueError:
+        return Markup(escape(ts))
+    return Markup(f'<time datetime="{escape(ts)}" title="{escape(ts)}">{d:%d %b %H:%M} UTC</time>')
 
 class Web:
     def __init__(self, state):
@@ -36,6 +50,7 @@ class Web:
         self.repo = state.repo
         self.sessions = auth.Sessions()
         self.templates = Jinja2Templates(directory=str(HERE / "templates"))
+        self.templates.env.filters["when"] = when
         self.pending: dict[int, dict] = {}  # device-code sign-ins in progress, per connection id
         self.secure = bool(state.settings.tls)
 
@@ -193,6 +208,7 @@ class Web:
         case = self.repo.get_case(cid)
         return self.render(request, "case.html", {
             "case": case, "connections": self.repo.list_connections(cid),
+            "board_svg": charts.switchboard(metrics.switchboard(self.s.db, cid)),
             "pending": len(self.s.engine.pending(cid)), "keys": self.repo.list_agent_keys(cid),
             "policy_fields": self.policy_fields(case["policy"]),
             "setup": {p: connectors.get(p) for p in connectors.platforms()}})

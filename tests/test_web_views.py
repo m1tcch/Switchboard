@@ -152,7 +152,8 @@ def test_approvals_inbox_across_cases(client, state):
     q2 = state.engine.submit(a2, "c1", "hosts", "which hosts in C2")["query_id"]
     page = client.get("/approvals").text
     assert "who in C1" in page and "which hosts in C2" in page
-    assert re.search(r'href="/approvals"[^>]*>Approvals <span class="badge">2</span>', client.get("/cases").text)
+    assert re.search(r'href="/approvals" class="attention"[^>]*>\s*<span class="lamp-dot"[^>]*></span>Approvals '
+                     r'<span class="badge">2<', client.get("/cases").text)
     r = client.post("/cases/C2/approvals", data={"csrf": client.csrf, "action": "approve_all", "ids": [q2],
                                                  "next": "/approvals"})
     assert r.status_code == 303 and r.headers["location"] == "/approvals"
@@ -198,3 +199,17 @@ def test_approve_all_only_approves_what_was_shown(client, state):
     state.engine.wait("C1", q1, 5)
     assert state.engine.query_view("C1", q1)["status"] == "succeeded"
     assert state.engine.query_view("C1", q2)["status"] == "pending_approval"
+
+
+def test_switchboard_on_dashboard_and_case_page(client, state):
+    home = client.get("/").text
+    assert 'class="board"' in home and "c1" in home
+    case = client.get("/cases/C1").text
+    assert 'class="board"' in case and "claude" in case
+
+
+def test_when_filter_shortens_timestamps():
+    from switchboard.web.app import when
+    assert str(when("2027-01-01T02:05:00.181Z")) == ('<time datetime="2027-01-01T02:05:00.181Z" '
+                                                    'title="2027-01-01T02:05:00.181Z">01 Jan 02:05 UTC</time>')
+    assert str(when(None)) == "—" and str(when("<x>")) == "&lt;x&gt;"

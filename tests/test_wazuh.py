@@ -233,3 +233,55 @@ def test_probe_flags_admin_roles(parts, fake):
     fake.roles = ["all_access"]
     p = c.probe(ctx)
     assert p["write_capable"] is True and p["identity"] == "hunter"
+
+
+def test_wazuh_over_mcp_end_to_end(home, fake, monkeypatch):
+    """A real MCP client: status shows the connection and its examples; a query, a lookup and an evidence check."""
+    import asyncio
+    import sys
+    import threading
+    import time
+    import uvicorn
+    from mcp import Client
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
+    from test_mcp import Bearer, _free_port
+    from switchboard.app_state import AppState
+    from switchboard.mcp_app import build
+
+    st = AppState.open(home, master_key=b"m" * 32, transport=httpx.MockTransport(fake.handler), wait_seconds=5)
+    st.repo.create_case("IR1", "t", "auto", "admin")
+    c = st.repo.create_connection("IR1", "wazuh-prod", "wazuh", {"url": "https://wz.test:9200",
+                                                                "api_url": "https://wz.test:55000"}, "basic", "admin")
+    st.repo.put_credential(c["id"], "basic", {"type": "basic", "username": "hunter", "password": "pw1",
+                                              "api_username": "wazuh-ro", "api_password": "pw"}, "admin")
+    key = st.repo.create_agent_key("IR1", "claude", "admin")
+    app, _ = build(st)
+    port = _free_port()
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    threading.Thread(target=srv.run, daemon=True).start()
+    while not srv.started:
+        time.sleep(0.05)
+
+    def data(res):
+        return res.structured_content if res.structured_content is not None else json.loads(res.content[0].text)
+
+    async def run():
+        async with Client(f"http://127.0.0.1:{port}/mcp", auth=Bearer(key)) as cl:
+            s = data(await cl.call_tool("status", {"model": "gpt-6.2-sol"}))
+            q = data(await cl.call_tool("query", {"connection": "wazuh-prod", "purpose": "top rules", "time_from": "-24h",
+                                                  "query": "source=wazuh-alerts-* | stats count() by rule.id",
+                                                  "options": {"language": "ppl"}}))
+            lk = data(await cl.call_tool("lookup", {"connection": "wazuh-prod", "tool": "list_agents"}))
+            ev = data(await cl.call_tool("check_evidence", {"citations": [
+                {"query_id": q["query_id"], "row": 0, "fields": {"rule.id": "60106", "count()": 12}}]}))
+            return s, q, lk, ev
+
+    try:
+        s, q, lk, ev = asyncio.run(run())
+    finally:
+        srv.should_exit = True
+    conn = s["connections"][0]
+    assert conn["platform"] == "wazuh" and conn["examples"] and "agent_inventory" in conn["lookups"]
+    assert q["status"] == "succeeded" and q["rows"][0]["rule.id"] == "60106"
+    assert lk["status"] == "succeeded" and lk["rows"][0]["name"] == "dc01"
+    assert ev["ok"] is True

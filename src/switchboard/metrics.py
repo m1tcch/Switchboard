@@ -6,6 +6,7 @@ import json
 import re
 import math
 from datetime import datetime, timedelta
+from urllib.parse import quote
 from typing import Any
 
 from .util import utcnow
@@ -327,3 +328,33 @@ def _token_costs(rows, prices: dict, default: str) -> dict:
             "per_agent": order(agents), "per_case": order(cases), "by_model": order(models),
             "by_tool": dict(sorted(by_tool.items(), key=lambda kv: -kv[1])), "cost_over_time": list(over_time.values()),
             "cumulative": cumulative, "in_cost_usd": tot("in_cost_usd"), "out_cost_usd": tot("out_cost_usd")}
+
+
+LIVE_SECONDS = 120  # a line with a query running, or one that finished this recently, is drawn as carrying traffic
+LINE_STATES = {"ok": "ok", "needs_reauth": "needs sign-in"}
+
+
+def switchboard(db, case_id: str) -> dict:
+    """Who is plugged into one case: active agent keys on one side, connections (with live traffic) on the other."""
+    conn = db.conn
+    case = dict(conn.execute("SELECT id, title, status, approval_mode FROM case_ WHERE id=?", (case_id,)).fetchone())
+    now = utcnow()
+    agents = [{"label": r["label"] or f"key {r['id']}", "model": r["model"], "last_used_at": r["last_used_at"]}
+              for r in conn.execute("SELECT id, label, model, last_used_at FROM agent_key WHERE case_id=? AND "
+                                    "revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY id",
+                                    (case_id, now))]
+    since = (datetime.fromisoformat(now.replace("Z", "+00:00")) - timedelta(seconds=LIVE_SECONDS)).isoformat(
+        timespec="milliseconds").replace("+00:00", "Z")
+    lines = []
+    for r in conn.execute(
+            "SELECT cn.name, cn.platform, cn.status, cn.status_detail, COUNT(q.id) AS n, "
+            "SUM(q.status='pending_approval') AS pending, SUM(q.status IN ('queued','running','checking')) AS busy, "
+            "SUM(COALESCE(q.finished_at, '') >= ?) AS recent, MAX(q.created_at) AS last "
+            "FROM connection cn LEFT JOIN query q ON q.connection_id=cn.id AND q.case_id=cn.case_id "
+            "WHERE cn.case_id=? GROUP BY cn.id ORDER BY cn.name", (since, case_id)):
+        ok = r["status"] == "ok"
+        lines.append({"name": r["name"], "platform": r["platform"], "state": LINE_STATES.get(r["status"], r["status"]),
+                      "detail": r["status_detail"], "queries": r["n"], "pending": r["pending"] or 0,
+                      "live": ok and bool(r["busy"] or r["recent"]), "last": r["last"],
+                      "url": f"/cases/{quote(case_id)}/connections/{quote(r['name'])}"})
+    return {"case": case, "agents": agents, "lines": lines}

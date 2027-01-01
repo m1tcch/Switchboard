@@ -5,6 +5,7 @@
 <h1>{{ case.id }} <small>{{ case.title }}</small></h1>
 <p class="meta">Status: <strong>{{ case.status }}</strong> · Approval: <strong>{{ case.approval_mode }}</strong>
   {% if pending %}· <a href="/cases/{{ case.id }}/approvals" class="badge">{{ pending }} waiting for approval</a>{% endif %}</p>
+<div class="board-wrap">{{ board_svg|safe }}</div>
 <p class="tabs">
   <a href="/cases/{{ case.id }}/approvals">Approvals</a>
   <a href="/cases/{{ case.id }}/history">Query history</a>

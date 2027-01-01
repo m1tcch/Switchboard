@@ -7,7 +7,7 @@
   <tbody>
   {% for c in cases %}
     <tr><td><a href="/cases/{{ c.id }}">{{ c.id }}</a></td><td>{{ c.title }}</td><td>{{ c.status }}</td>
-        <td>{{ c.approval_mode }}</td><td>{{ c.created_at }}</td></tr>
+        <td>{{ c.approval_mode }}</td><td>{{ c.created_at|when }}</td></tr>
   {% else %}
     <tr><td colspan="5">No cases yet.</td></tr>
   {% endfor %}
