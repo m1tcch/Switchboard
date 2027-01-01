@@ -197,7 +197,8 @@ def test_large_result_10000_rows(parts, monkeypatch):
     big = {"rows": [{"i": i, "user": f"u{i}"} for i in range(10000)]}
     eng, agent, calls = make(parts, monkeypatch, handler=lambda r: httpx.Response(200, json=big))
     out = eng.submit(agent, "c1", "q", "p")
-    assert out["row_count"] == 10000 and len(out["rows"]) == 10000
+    assert out["row_count"] == 10000 and len(out["rows"]) == 500 and out["next_offset"] == 500  # paged, not capped
+    assert len(eng.get(agent, out["query_id"], limit=0)["rows"]) == 10000
     assert parts.evidence.load("CASE1", out["evidence_sha256"])["rows"][9999]["i"] == 9999
     page = eng.get(agent, out["query_id"], offset=9990, limit=20)
     assert [r["i"] for r in page["rows"]] == list(range(9990, 10000))
