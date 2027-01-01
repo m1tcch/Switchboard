@@ -1,0 +1,39 @@
+# Changelog
+
+Versions follow `0.MINOR.PATCH` while Switchboard is in alpha: a new minor version for new features (a platform, a tool, a page), a patch version for fixes and small additions. The version lives in `src/switchboard/__init__.py`; the README badge and this file must match it (a test checks).
+
+## [0.4.1] - 2027-01-01
+
+- Version number shown in the admin UI header, recorded in the audit log when the server starts, and tracked in this changelog and the README.
+
+## [0.4.0] - 2027-01-01 · [#5](https://github.com/m1tcch/Switchboard/pull/5)
+
+- Wazuh connector: Query DSL, PPL and counts over `wazuh-alerts-*`; indexer or Wazuh dashboard sign-in; server API lookups for agent inventory, SCA, FIM, rules and MITRE.
+- Elastic: EQL (including sequences) and a data stream listing.
+- `status` returns hunting examples per connection.
+- Findings stay in the agent's report: `record_finding` is replaced by `check_evidence`, which verifies citations without storing them. Findings pages removed.
+- Model prices for OpenAI, Gemini, Grok, DeepSeek, GLM, Kimi, Mistral and Qwen, with cache-read prices.
+- Admin UI redesign, with a patch-panel view of each case's agents and connections.
+
+## [0.3.0] - 2026-12-31 · [#4](https://github.com/m1tcch/Switchboard/pull/4)
+
+- Google SecOps connector (Chronicle and Backstory APIs).
+- Failures classified by cause; reruns offered only when the query wasn't at fault, with backoff on rate limits.
+- In-place container upgrades: database backup before schema changes, master key check at start, approved queries resume after a restart.
+
+## [0.2.0] - 2026-12-31 · [#3](https://github.com/m1tcch/Switchboard/pull/3)
+
+- Splunk connector (REST API and Splunk Web session).
+- Guided connection setup forms instead of JSON.
+- Cost priced at the model the agent reports; cost split into results read, calls written and context re-reads.
+- Reruns of failed queries, one approvals inbox across cases, and a dashboard that updates itself.
+
+## [0.1.1] - 2026-12-31 · [#2](https://github.com/m1tcch/Switchboard/pull/2)
+
+- New logo in the README, favicons and the admin UI.
+
+## [0.1.0] - 2026-12-31 · [#1](https://github.com/m1tcch/Switchboard/pull/1)
+
+- Core broker: read-only guards, time and rate limits, approvals, evidence store, hash-chained audit logs, encrypted credential store.
+- Elastic/Kibana and Microsoft Sentinel connectors.
+- Agent access over MCP and a JSON web API; admin UI with dashboards; Docker image.

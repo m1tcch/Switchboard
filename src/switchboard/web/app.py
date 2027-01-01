@@ -24,7 +24,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
-from .. import connectors, metrics
+from .. import __version__, connectors, metrics
 from ..cases import APPROVAL_MODES
 from ..util import NotFound, SwitchboardError
 from . import auth, charts
@@ -51,6 +51,7 @@ class Web:
         self.sessions = auth.Sessions()
         self.templates = Jinja2Templates(directory=str(HERE / "templates"))
         self.templates.env.filters["when"] = when
+        self.templates.env.globals["version"] = __version__
         self.pending: dict[int, dict] = {}  # device-code sign-ins in progress, per connection id
         self.secure = bool(state.settings.tls)
 

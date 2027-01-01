@@ -11,7 +11,7 @@
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="/"><img src="/static/favicon-32.png" alt="" width="20" height="20">Switchboard</a>
+  <a class="brand" href="/"><img src="/static/favicon-32.png" alt="" width="20" height="20">Switchboard <span class="ver" title="Switchboard version">v{{ version }}</span></a>
   {% if csrf %}
   {% set here = request.url.path %}
   <nav aria-label="Main">
