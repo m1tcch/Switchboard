@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import secrets as pysecrets
+from datetime import datetime, timezone
 from typing import Any
 
 from . import connectors
@@ -18,6 +19,25 @@ from .util import NotFound, SwitchboardError, sha256_hex, utcnow
 APPROVAL_MODES = ("manual", "batch", "auto")
 HYPOTHESIS_STATUSES = ("open", "supported", "refuted", "inconclusive")
 _CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def parse_expiry(value: str | None) -> str | None:
+    """'' clears; a bare date lasts to the end of that day (UTC); otherwise ISO 8601 with Z or an offset."""
+    v = (value or "").strip()
+    if not v:
+        return None
+    if _DATE.match(v):
+        v += "T23:59:59Z"
+    try:
+        d = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        raise SwitchboardError("Expiry must be a date (2027-03-01) or an ISO 8601 time with Z or an offset.") from None
+    if d.tzinfo is None:
+        raise SwitchboardError("Expiry needs Z or a UTC offset, or give a bare date.")
+    return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
@@ -71,7 +91,8 @@ class Repo:
     def _case_row(self, r) -> dict:
         return {"id": r["id"], "title": r["title"], "approval_mode": r["approval_mode"],
                 "policy": _uj(r["policy_json"], {}), "status": r["status"],
-                "created_at": r["created_at"], "closed_at": r["closed_at"]}
+                "created_at": r["created_at"], "closed_at": r["closed_at"], "expires_at": r["expires_at"],
+                "revoke": _uj(r["revoke_json"], [])}
 
     def get_case(self, case_id: str) -> dict:
         r = self.db.conn.execute("SELECT * FROM case_ WHERE id=?", (case_id,)).fetchone()
@@ -83,9 +104,12 @@ class Repo:
         return [self._case_row(r) for r in self.db.conn.execute("SELECT * FROM case_ ORDER BY created_at")]
 
     def update_case(self, case_id: str, actor: str, *, title: str | None = None,
-                    approval_mode: str | None = None, policy: dict | None = None) -> dict:
+                    approval_mode: str | None = None, policy: dict | None = None,
+                    expires_at: str | None = None) -> dict:
         self.get_case(case_id)
         changes: dict[str, Any] = {}
+        if expires_at is not None:  # None: leave as is; "": clear
+            changes["expires_at"] = parse_expiry(expires_at)
         if approval_mode is not None:
             if approval_mode not in APPROVAL_MODES:
                 raise SwitchboardError(f"approval_mode must be one of {APPROVAL_MODES}")
@@ -104,11 +128,40 @@ class Repo:
                        server=True)
         return self.get_case(case_id)
 
-    def close_case(self, case_id: str, actor: str) -> None:
-        self.get_case(case_id)
+    def close_case(self, case_id: str, actor: str) -> list[dict]:
+        """Close the case, delete every stored sign-in and revoke its agent keys. Returns what the customer should
+        revoke on their side (API clients, tokens, sessions Switchboard was given)."""
+        case = self.get_case(case_id)
+        held = self.db.conn.execute(
+            "SELECT c.id, c.name, c.platform, cr.method FROM connection c JOIN credential cr ON cr.connection_id=c.id "
+            "WHERE c.case_id=? ORDER BY c.name", (case_id,)).fetchall()
+        revoke = case["revoke"] + [{"connection": r["name"], "platform": r["platform"], "auth_method": r["method"]}
+                                   for r in held]
         with self.db.tx() as c:
-            c.execute("UPDATE case_ SET status='closed', closed_at=? WHERE id=?", (utcnow(), case_id))
+            for r in held:
+                self.secrets.delete(f"cred:{r['id']}")
+                c.execute("DELETE FROM credential WHERE connection_id=?", (r["id"],))
+                c.execute("UPDATE connection SET status='needs_reauth', status_detail='case closed: sign-in deleted' "
+                          "WHERE id=?", (r["id"],))
+            keys = c.execute("UPDATE agent_key SET revoked_at=? WHERE case_id=? AND revoked_at IS NULL",
+                             (utcnow(), case_id)).rowcount
+            c.execute("UPDATE case_ SET status='closed', closed_at=COALESCE(closed_at, ?), revoke_json=? WHERE id=?",
+                      (utcnow(), _j(revoke), case_id))
+        if held:
+            self.audit(case_id, "credentials.purged", actor, {"connections": [r["name"] for r in held]}, server=True)
+        if keys:
+            self.audit(case_id, "agent_keys.revoked", actor, {"count": keys}, server=True)
         self.audit(case_id, "case.closed", actor, {}, server=True)
+        return revoke
+
+    def expire_cases(self) -> list[str]:
+        """Close open cases whose expiry has passed, exactly as closing them by hand."""
+        due = [r["id"] for r in self.db.conn.execute(
+            "SELECT id FROM case_ WHERE status='open' AND expires_at IS NOT NULL AND expires_at <= ?",
+            (utcnow()[:19] + "Z",))]
+        for cid in due:
+            self.close_case(cid, "system:expiry")
+        return due
 
     # ------------------------------------------------------------------ connections
     def create_connection(self, case_id: str, name: str, platform: str, config: dict, auth_method: str,
@@ -274,6 +327,7 @@ class Repo:
     def resolve_agent_key(self, plaintext: str) -> dict | None:
         if not plaintext or not plaintext.startswith("sbk_"):
             return None
+        self.expire_cases()
         r = self.db.conn.execute("SELECT * FROM agent_key WHERE key_hash=?",
                                  (sha256_hex(plaintext.encode()),)).fetchone()
         if r is None or r["revoked_at"] or (r["expires_at"] and r["expires_at"] <= utcnow()):

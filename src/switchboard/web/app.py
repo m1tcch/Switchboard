@@ -190,6 +190,7 @@ class Web:
 
     # ------------------------------------------------------------------ cases
     async def cases(self, request: Request) -> Response:
+        self.repo.expire_cases()
         return self.render(request, "cases.html", {"cases": self.repo.list_cases()})
 
     async def create_case(self, request: Request, form) -> Response:
@@ -206,6 +207,7 @@ class Web:
 
     async def case(self, request: Request) -> Response:
         cid = request.path_params["cid"]
+        self.repo.expire_cases()
         case = self.repo.get_case(cid)
         return self.render(request, "case.html", {
             "case": case, "connections": self.repo.list_connections(cid),
@@ -217,7 +219,7 @@ class Web:
     async def case_settings(self, request: Request, form) -> Response:
         cid = request.path_params["cid"]
         self.repo.update_case(cid, ACTOR, title=form.get("title"), approval_mode=form.get("approval_mode"),
-                              policy=self.policy_from(form) or {})
+                              policy=self.policy_from(form) or {}, expires_at=form.get("expires_at"))
         return RedirectResponse(f"/cases/{cid}", 303)
 
     async def close_case(self, request: Request, form) -> Response:
