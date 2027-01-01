@@ -17,7 +17,7 @@
 <tr><td><a href="/cases/{{ case.id }}/queries/{{ q.id }}">{{ q.id }}</a>{% if q.rerun_of %}<br><small>rerun of {{ q.rerun_of }}</small>{% endif %}</td>
 <td><span class="status s-{{ q.status }}">{{ q.status }}</span></td>
 <td>{{ q.connection }}</td><td>{{ q.purpose }}</td><td class="qtext">{{ q.query_text[:300] }}</td><td>{{ q.row_count if q.row_count is not none else '' }}</td>
-<td>{{ q.group_id or '' }}</td><td>{{ q.created_at }}</td>
+<td>{{ q.group_id or '' }}</td><td>{{ q.created_at|when }}</td>
 <td>{% if q.can_rerun %}<label title="{{ q.rerun_why }}"><input type="checkbox" name="ids" value="{{ q.id }}"> rerun</label>
     {% elif q.rerun_why %}<small class="meta" title="{{ q.rerun_why }}">no: {{ q.rerun_why }}</small>{% endif %}</td></tr>
 {% else %}<tr><td colspan="9">No queries match.</td></tr>{% endfor %}</tbody></table>

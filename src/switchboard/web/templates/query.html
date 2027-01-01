@@ -29,7 +29,7 @@
   <tr><th>Duration</th><td>{{ q.duration_ms if q.duration_ms is not none else '—' }} ms</td></tr>
   <tr><th>Est. tokens to agent</th><td>{{ q.est_tokens }}</td></tr>
   <tr><th>Evidence SHA-256</th><td>{% if q.evidence_sha256 %}<code>{{ q.evidence_sha256 }}</code> · <a href="/cases/{{ case.id }}/queries/{{ q.id }}/evidence">download evidence JSON</a>{% else %}—{% endif %}</td></tr>
-  <tr><th>Times</th><td>created {{ q.created_at }}, started {{ q.started_at or '—' }}, finished {{ q.finished_at or '—' }}</td></tr>
+  <tr><th>Times</th><td>created {{ q.created_at|when }}, started {{ q.started_at|when }}, finished {{ q.finished_at or '—' }}</td></tr>
 </table>
 
 {% if view.rows is defined %}
@@ -41,6 +41,6 @@
 
 <h2>Audit trail</h2>
 <table><thead><tr><th>#</th><th>Time</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead>
-<tbody>{% for r in trail %}<tr><td>{{ r.seq }}</td><td>{{ r.ts }}</td><td>{{ r.actor }}</td><td>{{ r.action }}</td>
+<tbody>{% for r in trail %}<tr><td>{{ r.seq }}</td><td>{{ r.ts|when }}</td><td>{{ r.actor }}</td><td>{{ r.action }}</td>
 <td class="qtext">{{ r.details|tojson }}</td></tr>{% endfor %}</tbody></table>
 {% endblock %}

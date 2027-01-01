@@ -49,7 +49,7 @@ class Views:
 
     # ------------------------------------------------------------------ dashboard
     RANGES = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30)}
-    COST_PARTS = {"results read": "#257de0", "calls written": "#f47230", "context re-reads": "#00b894"}
+    COST_PARTS = {"results read": "#338ced", "calls written": "#e76624", "context re-reads": "#00a888"}  # dark slots 1-3
 
     async def dashboard(self, request: Request) -> Response:
         p = request.query_params
@@ -69,7 +69,12 @@ class Views:
         cost_rows = lambda items, name: [(name(r), {"results read": r["in_cost_usd"], "calls written": r["out_cost_usd"],
                                                     "context re-reads": r["context_cost_usd"]}) for r in items]
         cases = self.repo.list_cases()
+        live = [c for c in cases if c["status"] == "open" and (not case_id or c["id"] == case_id)]
+        if case_id and not live:
+            live = [c for c in cases if c["id"] == case_id]
+        boards = [{**b, "svg": charts.switchboard(b)} for b in (metrics.switchboard(self.s.db, c["id"]) for c in live[:4])]
         return self.w.render(request, "dashboard.html", {
+            "boards": boards, "boards_more": max(len(live) - 4, 0),
             "s": s, "f": filt, "range": rng, "cases": cases, "ranges": list(self.RANGES),
             "chart_time": charts.stacked_time(s["over_time"], keys),
             "chart_outcome": charts.stacked_bar([(r["platform"] or "?", r) for r in s["by_platform"]], outcome,

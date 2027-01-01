@@ -16,7 +16,7 @@
   <thead><tr><th>Label</th><th>Model</th><th>Created</th><th>Last used</th><th>Status</th><th></th></tr></thead>
   <tbody>
   {% for k in keys %}
-    <tr><td>{{ k.label }}</td><td>{{ k.model or "not reported" }}</td><td>{{ k.created_at }}</td><td>{{ k.last_used_at or 'never' }}</td>
+    <tr><td>{{ k.label }}</td><td>{{ k.model or "not reported" }}</td><td>{{ k.created_at|when }}</td><td>{{ k.last_used_at|when if k.last_used_at else 'never' }}</td>
         <td>{{ 'revoked ' ~ k.revoked_at if k.revoked_at else 'active' }}</td>
         <td>{% if not k.revoked_at %}
           <form method="post" action="/cases/{{ case.id }}/keys/{{ k.id }}/revoke" class="inline">
