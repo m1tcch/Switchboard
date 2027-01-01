@@ -2,6 +2,13 @@
 
 Versions follow `0.MINOR.PATCH` while Switchboard is in alpha: a new minor version for new features (a platform, a tool, a page), a patch version for fixes and small additions. The version lives in `src/switchboard/__init__.py`; the README badge and this file must match it (a test checks).
 
+## [0.5.0] - 2027-01-01
+
+- CrowdStrike Falcon connector: NG-SIEM CQL search jobs (never live, always stopped after), alert, host and case lookups, OAuth API client sign-in for every cloud including GovCloud, and the Falcon rate-limit wait honoured.
+- SentinelOne connector: PowerQuery through the Long Running Query API (the routing tag echoed, every query finished), threat, agent, alert and activity lookups, API token or console login. `savelookup` and sensitive reads are refused.
+- Velociraptor connector: server-side VQL over collected data through the gRPC API (mTLS API client config), checked against a read-only list of plugins and functions, with every call audited; or GUI sign-in (basic or SSO cookie) for client, flow, hunt and result lookups. Collections stay human-driven.
+- New dependency: `grpcio` (Velociraptor).
+
 ## [0.4.2] - 2027-01-01
 
 - Query lists (dashboard, case history, approvals, query page) show which agent key ran each query.
