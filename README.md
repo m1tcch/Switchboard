@@ -189,8 +189,6 @@ Time policy defaults: a 24 h range when the agent sets none, 30 days maximum, 2 
   - relaying platform traffic through the analyst's own browser;
   - human-driven EDR collection actions.
 
-The full design is in [docs/superpowers/specs/2026-12-31-switchboard-design.md](docs/superpowers/specs/2026-12-31-switchboard-design.md).
-
 ## Project status
 
 Alpha, version 0.5.0. What changed in each version is in [CHANGELOG.md](CHANGELOG.md); the version also shows in the admin UI header. 420+ tests, and a local smoke test of the whole flow:
