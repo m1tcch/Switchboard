@@ -320,9 +320,19 @@ def _token_costs(rows, prices: dict, default: str) -> dict:
     order = lambda d: sorted(d.values(), key=lambda b: -(b["cost_usd"] + b["context_cost_usd"]))
     tot = lambda f: sum(b[f] for b in cases.values())
     run, cumulative = 0.0, []
-    for b in over_time.values():
-        run += b["cost_usd"] + b["context_cost_usd"]
-        cumulative.append({"bucket": b["bucket"], "total_usd": run})
+    if over_time:  # every hour (or day, past 3 days) from first to last use, so quiet spells show as flat
+        keys = sorted(over_time)
+        first, last = (datetime.fromisoformat(k + ":00") for k in (keys[0], keys[-1]))
+        daily = (last - first) > timedelta(days=3)
+        step, width = (timedelta(days=1), 10) if daily else (timedelta(hours=1), 13)
+        per: dict[str, float] = {}
+        for k in keys:
+            per[k[:width]] = per.get(k[:width], 0.0) + over_time[k]["cost_usd"] + over_time[k]["context_cost_usd"]
+        t = first.replace(hour=0) if daily else first
+        while t <= last:
+            run += per.get(t.isoformat()[:width], 0.0)
+            cumulative.append({"bucket": t.isoformat()[:width], "total_usd": run})
+            t += step
     return {"total": tot("tokens"), "out_total": tot("out_tokens"), "reread_total": tot("reread_tokens"),
             "cost_usd": tot("cost_usd"), "context_cost_usd": tot("context_cost_usd"),
             "cost_with_context_usd": tot("cost_usd") + tot("context_cost_usd"), "model": default,

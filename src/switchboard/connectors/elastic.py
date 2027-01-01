@@ -68,6 +68,7 @@ def agg_rows(aggs: dict, path: str = "") -> list[dict]:
 
 class ElasticConnector(Connector):
     platform = "elastic"
+    display = "Elastic"  # how platform errors name it; subclasses reuse this send path
     proxy_mode = "kibana"  # the mode that reaches the cluster through a console proxy with a session cookie
     auth_methods = ("api_key", "basic", "session_cookie")
     tools = {"get_document": "Fetch one document: args {index, id}"}
@@ -184,7 +185,7 @@ class ElasticConnector(Connector):
         except ValueError:
             data = {"_non_json_body": r.text[:2000]}
         if r.status_code >= 400:
-            raise SwitchboardError(f"Elastic returned HTTP {r.status_code}: {json.dumps(data)[:1500]}")
+            raise SwitchboardError(f"{self.display} returned HTTP {r.status_code}: {json.dumps(data)[:1500]}")
         return data
 
     def _proxy_headers(self, cfg: dict) -> dict:
@@ -298,7 +299,7 @@ class ElasticConnector(Connector):
             return AuthMaterial({"Authorization": f"Basic {tok}"})
         if t == "cookie":
             return AuthMaterial({"Cookie": f"{cred.get('cookie_name', 'sid')}={cred['value']}"})
-        raise AuthRequired(f"Unknown Elastic credential type {t!r}; sign in again.")
+        raise AuthRequired(f"Unknown {self.display} credential type {t!r}; sign in again.")
 
     def _auth_post(self, cfg: dict, path: str, body: dict, http, basic: tuple[str, str] | None = None):
         """Login-flow requests only (token grant / Kibana login)."""

@@ -297,3 +297,16 @@ def test_wazuh_over_mcp_end_to_end(home, fake, monkeypatch):
     assert q["status"] == "succeeded" and q["rows"][0]["rule.id"] == "60106"
     assert lk["status"] == "succeeded" and lk["rows"][0]["name"] == "dc01"
     assert ev["ok"] is True
+
+
+def test_platform_errors_name_wazuh_not_elastic(parts, fake):
+    eng, agent, _ = make(parts, fake)
+    out = eng.submit(agent, "wz", "{\"query\": {\"match_all\": {}}}", "count", "-1h", options={"language": "count"})
+    eng.wait("CASE1", out["query_id"], 5)
+    err = eng.query_view("CASE1", out["query_id"])["error"]
+    assert "Wazuh indexer returned HTTP 404" in err and "Elastic" not in err
+
+
+def test_dashboard_mode_on_indexer_port_is_refused_with_a_hint():
+    with pytest.raises(SwitchboardError, match="9200 is the Wazuh indexer"):
+        WazuhConnector().validate_config({"url": "https://wz.test:9200", "mode": "dashboard"})
