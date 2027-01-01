@@ -22,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from . import citations as citations_mod, connectors, metrics, usage
+from . import citations as citations_mod, connectors, hunts, metrics, usage
 from .cases import handling
 from .util import NotFound, Refused, SwitchboardError
 
@@ -55,6 +55,9 @@ DESCRIPTIONS = {
                              "Returns rows, or pending_approval/running with a query_id for get_query."),
     "submit_batch": ("Submit several queries for one approval. Each item: {connection, query, purpose?, "
                              "time_from?, time_to?, options?, group_id?}."),
+    "hunt_packs": ("Ready-made hunts per incident type (ransomware, bec, oauth_consent, web_shell). Without `pack`: "
+                   "lists the packs and which of this case's connections they cover. With `pack`: returns a group and "
+                   "a batch for those connections, to adjust and then pass to create_group and submit_batch."),
     "report_usage": ("Optional: report the tokens you used since your last report (from your API responses), so "
                      "the analyst sees real spend instead of an estimate. Claude Code can send its telemetry instead."),
     "get_query": ("Status and result rows of a query. Large results come a page at a time: follow next_offset. "
@@ -139,6 +142,12 @@ class AgentTools:
                      "country_name": case["country_name"], "handling": handling(case)},
             "agent": agent["label"], "model_for_cost_estimates": agent.get("model"), "connections": conns, "default_policy": policy.as_dict(),
             "groups": len(self.repo.list_groups(case["id"])), "instructions": INSTRUCTIONS})
+
+    def hunt_packs(self, agent, pack=None):
+        self._log(agent, "hunt_packs", {"pack": pack})
+        conns = self.repo.list_connections(agent["case_id"])
+        out = hunts.batch_for(pack, conns) if pack else {"packs": hunts.listing(conns)}
+        return self._out(agent, "hunt_packs", out)
 
     def report_usage(self, agent, input_tokens, output_tokens, cache_read_tokens=0, cache_write_tokens=0,
                      model=None, cost_usd=None):
@@ -295,6 +304,10 @@ def build(state):
     @tool
     def add_note(ctx: Context, text: str, group_id: str | None = None) -> dict:
         return safe(tools.add_note, agent_of(ctx), text, group_id)
+
+    @tool
+    def hunt_packs(ctx: Context, pack: str | None = None) -> dict:
+        return safe(tools.hunt_packs, agent_of(ctx), pack)
 
     @tool
     def report_usage(ctx: Context, input_tokens: int, output_tokens: int, cache_read_tokens: int = 0,
