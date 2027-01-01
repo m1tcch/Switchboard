@@ -20,7 +20,7 @@ WRITE_CLUSTER_PRIVS = ["all", "manage", "manage_security", "manage_api_key", "ma
 WRITE_INDEX_PRIVS = ["all", "write", "index", "create", "create_doc", "delete", "delete_index", "manage",
                      "create_index"]
 PRIV_CHECK_BODY = {"cluster": WRITE_CLUSTER_PRIVS, "index": [{"names": ["*"], "privileges": WRITE_INDEX_PRIVS}]}
-LANGUAGES = ("dsl", "esql", "count")
+LANGUAGES = ("dsl", "esql", "eql", "count")
 
 
 def parse_privileges(status: int, d: Any) -> dict[str, Any]:
@@ -68,12 +68,27 @@ def agg_rows(aggs: dict, path: str = "") -> list[dict]:
 
 class ElasticConnector(Connector):
     platform = "elastic"
+    proxy_mode = "kibana"  # the mode that reaches the cluster through a console proxy with a session cookie
     auth_methods = ("api_key", "basic", "session_cookie")
     tools = {"get_document": "Fetch one document: args {index, id}"}
     languages = ("options.language = dsl (default; query is a JSON search body, options.index required), "
-                 "esql (query is ES|QL starting with FROM/ROW/SHOW/TS), or count (JSON body with 'query', "
-                 "options.index required). The time range is applied on options.time_field or the "
-                 "connection's time field.")
+                 "esql (query is ES|QL starting with FROM/ROW/SHOW/TS), eql (query is EQL text, e.g. a "
+                 "'sequence by host.name [...] [...]' hunt; options.index required, options.size), or count (JSON "
+                 "body with 'query', options.index required). The time range is applied on options.time_field or "
+                 "the connection's time field.")
+    examples = (
+        {"purpose": "New services installed (Windows 7045)", "options": {"language": "esql"},
+         "query": 'FROM logs-* | WHERE event.code == "7045" | STATS n = COUNT(*) BY host.name, '
+                  'winlog.event_data.ServiceName | SORT n DESC'},
+        {"purpose": "Encoded PowerShell", "options": {"language": "dsl", "index": "logs-*"},
+         "query": '{"query": {"query_string": {"query": "process.name:powershell.exe AND process.command_line:*-enc*"}}, '
+                  '"size": 50}'},
+        {"purpose": "Failed logons then a success from the same IP", "options": {"language": "eql", "index": "logs-*"},
+         "query": 'sequence by source.ip with maxspan=10m [authentication where event.outcome == "failure"] '
+                  '[authentication where event.outcome == "failure"] [authentication where event.outcome == "success"]'},
+        {"purpose": "Top hosts by event volume", "options": {"language": "dsl", "index": "logs-*"},
+         "query": '{"size": 0, "aggs": {"hosts": {"terms": {"field": "host.name", "size": 20}}}}'},
+    )
     config_fields = (
         {"name": "url", "label": "URL", "placeholder": "https://kibana.example.com:5601",
          "help": "Elasticsearch (usually :9200) or Kibana (usually :5601)."},
@@ -113,10 +128,14 @@ class ElasticConnector(Connector):
             p = params or {}
             if set(p) - {"path", "method"} or "path" not in p or "method" not in p:
                 raise guard.ReadOnlyViolation("Kibana console proxy call must carry exactly path and method")
-            guard.check_request(str(p["method"]), str(p["path"]), None, body)
+            self._check_inner(str(p["method"]), str(p["path"]), None, body)
             return "kibana.proxy"
-        guard.check_request(method, parts.path + (f"?{parts.query}" if parts.query else ""), params, body)
+        self._check_inner(method, parts.path + (f"?{parts.query}" if parts.query else ""), params, body)
         return "elasticsearch"
+
+    def _check_inner(self, method: str, path: str, params: dict | None, body: Any) -> None:
+        """The read-only check for a request that reaches the search cluster (directly or via the proxy)."""
+        guard.check_request(method, path, params, body)
 
     def check_query(self, query: str, options: dict) -> None:
         lang = options.get("language", "dsl")
@@ -125,10 +144,14 @@ class ElasticConnector(Connector):
         if lang == "esql":
             guard._check_esql(query or "")
             return
+        if lang == "eql" and not (query or "").strip():
+            raise Refused("guard", "EQL query text is required")
         try:
             guard.validate_index(options.get("index", ""))
         except guard.ReadOnlyViolation as e:
             raise Refused("guard", f"options.index: {e.reason}") from None
+        if lang == "eql":
+            return
         body = self._json_body(query)
         allowed = guard.SEARCH_BODY_KEYS if lang == "dsl" else guard.COUNT_BODY_KEYS
         extra = set(body) - allowed
@@ -150,10 +173,10 @@ class ElasticConnector(Connector):
     # ------------------------------------------------------------------ transport
     def _es(self, ctx, method: str, path: str, params: dict | None = None, body: Any = None) -> Any:
         cfg = ctx.connection["config"]
-        if cfg["mode"] == "kibana":
+        if cfg["mode"] == self.proxy_mode:
             inner = f"{path}?{urlencode(params)}" if params else path
             r = ctx.http("POST", f"{cfg['url']}{PROXY}", params={"path": inner, "method": method}, json=body,
-                         headers=self._kibana_headers(cfg))
+                         headers=self._proxy_headers(cfg))
         else:
             r = ctx.http(method, f"{cfg['url']}{path}", params=params, json=body)
         try:
@@ -164,8 +187,7 @@ class ElasticConnector(Connector):
             raise SwitchboardError(f"Elastic returned HTTP {r.status_code}: {json.dumps(data)[:1500]}")
         return data
 
-    @staticmethod
-    def _kibana_headers(cfg: dict) -> dict:
+    def _proxy_headers(self, cfg: dict) -> dict:
         return {"kbn-xsrf": "true", "x-elastic-internal-origin": "Kibana", "Origin": cfg["url"],
                 "Referer": f"{cfg['url']}/app/dev_tools"}
 
@@ -187,6 +209,8 @@ class ElasticConnector(Connector):
             rows = [dict(zip(cols, v)) for v in data.get("values", [])]
             return Result(cols, rows, data, {"took": data.get("took")})
         index = quote(guard.validate_index(options["index"]), safe="*,-_.:+")
+        if lang == "eql":
+            return self._eql(ctx, index, query, rng, tf, options)
         body = self._json_body(query)
         if rng:
             orig = body.get("query")
@@ -199,6 +223,19 @@ class ElasticConnector(Connector):
         rows = [{"_index": h.get("_index"), "_id": h.get("_id"), **flatten(h.get("_source") or {}),
                  **{f"fields.{k}": v for k, v in (h.get("fields") or {}).items()}} for h in hits.get("hits", [])]
         rows += agg_rows(data.get("aggregations") or {})
+        return Result(columns_of(rows), rows, data, {"took": data.get("took"), "total_hits": hits.get("total")})
+
+    def _eql(self, ctx, index: str, query: str, rng: dict | None, tf: str, options: dict) -> Result:
+        body: dict[str, Any] = {"query": query, "timestamp_field": tf, "size": int(options.get("size", 100))}
+        if rng:
+            body["filter"] = rng
+        data = self._es(ctx, "POST", f"/{index}/_eql/search", None, body)
+        hits = data.get("hits", {})
+        rows = [{"sequence": None, "_index": e.get("_index"), "_id": e.get("_id"), **flatten(e.get("_source") or {})}
+                for e in hits.get("events", [])]
+        for n, seq in enumerate(hits.get("sequences", [])):
+            rows += [{"sequence": n, "join_keys": seq.get("join_keys"), "_index": e.get("_index"), "_id": e.get("_id"),
+                      **flatten(e.get("_source") or {})} for e in seq.get("events", [])]
         return Result(columns_of(rows), rows, data, {"took": data.get("took"), "total_hits": hits.get("total")})
 
     def call_kind(self, tool: str, options: dict) -> str:
@@ -215,7 +252,14 @@ class ElasticConnector(Connector):
             rows = [{"field": f, "type": t, "searchable": c.get("searchable"), "aggregatable": c.get("aggregatable")}
                     for f, types in sorted((data.get("fields") or {}).items()) for t, c in types.items()]
             return Result(["field", "type", "searchable", "aggregatable"], rows, data)
-        raise SwitchboardError("describe accepts 'indices' or 'fields' (options.index required) for Elastic.")
+        if what == "data_streams":
+            data = self._es(ctx, "GET", "/_data_stream")
+            rows = [{"name": d.get("name"), "timestamp_field": (d.get("timestamp_field") or {}).get("name"),
+                     "indices": len(d.get("indices") or []), "status": d.get("status")}
+                    for d in data.get("data_streams", [])]
+            return Result(columns_of(rows), rows, data)
+        raise SwitchboardError("describe accepts 'indices', 'data_streams' or 'fields' (options.index required) "
+                               "for Elastic.")
 
     def lookup(self, ctx, tool: str, args: dict) -> Result:
         if tool != "get_document":
@@ -264,7 +308,7 @@ class ElasticConnector(Connector):
         if basic:
             headers["Authorization"] = "Basic " + base64.b64encode(f"{basic[0]}:{basic[1]}".encode()).decode()
         if cfg["mode"] == "kibana":
-            headers.update(self._kibana_headers(cfg))
+            headers.update(self._proxy_headers(cfg))
             url = (f"{cfg['url']}{path}" if path.startswith("/internal/")
                    else f"{cfg['url']}{PROXY}?{urlencode({'path': path, 'method': 'POST'})}")
         else:
@@ -335,7 +379,7 @@ class ElasticConnector(Connector):
         if cfg["mode"] == "kibana":
             r = ctx.http("POST", f"{cfg['url']}{PROXY}",
                          params={"path": "/_security/user/_has_privileges", "method": "POST"},
-                         json=PRIV_CHECK_BODY, headers=self._kibana_headers(cfg))
+                         json=PRIV_CHECK_BODY, headers=self._proxy_headers(cfg))
         else:
             r = ctx.http("POST", f"{cfg['url']}/_security/user/_has_privileges", json=PRIV_CHECK_BODY)
         try:

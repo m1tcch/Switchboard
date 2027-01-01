@@ -32,7 +32,7 @@ def values_match(actual, expected) -> bool:
 
 def verify(repo, case_id: str, citations: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not citations:
-        raise Refused("citation", "a finding must cite at least one evidence row")
+        raise Refused("citation", "cite at least one evidence row")
     errors: list[str] = []
     verified: list[dict[str, Any]] = []
     for i, c in enumerate(citations):

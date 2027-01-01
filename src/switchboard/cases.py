@@ -11,7 +11,7 @@ import re
 import secrets as pysecrets
 from typing import Any
 
-from . import citations, connectors
+from . import connectors
 from .db import next_id
 from .util import NotFound, SwitchboardError, sha256_hex, utcnow
 
@@ -383,7 +383,7 @@ class Repo:
             raise NotFound(f"No query {query_id!r} in this case.")
         self.audit(case_id, "query.moved", actor, {"query_id": query_id, "group_id": group_id})
 
-    # ------------------------------------------------------------------ notes & findings
+    # ------------------------------------------------------------------ notes
     def add_note(self, case_id: str, text: str, group_id: str | None, actor: str) -> str:
         if not (text or "").strip():
             raise SwitchboardError("Note text is required.")
@@ -398,36 +398,8 @@ class Repo:
     def list_notes(self, case_id: str) -> list[dict]:
         return [dict(r) for r in self.db.conn.execute("SELECT * FROM note WHERE case_id=? ORDER BY id", (case_id,))]
 
-    def record_finding(self, case_id: str, group_id: str | None, statement: str, citations_in: list[dict],
-                       actor: str) -> str:
-        if not (statement or "").strip():
-            raise SwitchboardError("Finding statement is required.")
-        self.require_group(case_id, group_id)
-        try:
-            verified = citations.verify(self, case_id, citations_in)
-        except SwitchboardError as e:
-            self.audit(case_id, "finding.refused", actor,
-                       {"group_id": group_id, "statement": statement, "citations": citations_in, "reason": str(e)})
-            raise
-        with self.db.tx() as c:
-            fid = next_id(c, case_id, "F", 4)
-            c.execute("INSERT INTO finding(id, case_id, group_id, statement, citations_json, status, created_at) "
-                      "VALUES(?,?,?,?,?, 'proposed', ?)", (fid, case_id, group_id, statement, _j(verified), utcnow()))
-        self.audit(case_id, "finding.recorded", actor, {"id": fid, "group_id": group_id, "statement": statement,
-                                                         "citations": verified})
-        return fid
-
-    def review_finding(self, case_id: str, finding_id: str, decision: str, note: str, actor: str) -> None:
-        if decision not in ("confirmed", "rejected"):
-            raise SwitchboardError("decision must be confirmed or rejected")
-        with self.db.tx() as c:
-            n = c.execute("UPDATE finding SET status=?, reviewed_by=?, note=? WHERE case_id=? AND id=?",
-                          (decision, actor, note, case_id, finding_id)).rowcount
-        if not n:
-            raise NotFound(f"No finding {finding_id!r} in this case.")
-        self.audit(case_id, f"finding.{decision}", actor, {"id": finding_id, "note": note})
-
     def list_findings(self, case_id: str) -> list[dict]:
+        """Findings stored before v0.4 (findings now live in the agent's report); exported with the case."""
         out = []
         for r in self.db.conn.execute("SELECT * FROM finding WHERE case_id=? ORDER BY id", (case_id,)):
             d = dict(r)

@@ -89,6 +89,24 @@ def test_price_lookup_by_reported_model():
     assert metrics.price_for(prices, "claude-opus-5-6[1m]")[0] == "claude-opus-5-6"
     assert metrics.price_for(prices, "claude-opus-7")[0] == "claude-opus"  # unknown version: family price
     assert metrics.price_for(prices, "gpt-something") is None
+    assert metrics.price_for(prices, "claude-opus-5-50")[0] == "claude-opus-5"  # 5-5 must not match 5-50
+    assert metrics.price_for(prices, "claude-opus-4-8-20260601")[0] == "claude-opus-4-8"
+
+
+def test_other_vendor_models_priced():
+    p = metrics.DEFAULT_PRICES
+    for model, key in (("gpt-6.2-sol", "gpt-6.2-sol"), ("openai/gpt-5.4-mini", "gpt-5.4-mini"),
+                       ("glm-5.1", "glm-5.1"), ("deepseek-v4-pro", "deepseek-v4-pro"),
+                       ("kimi-k3.1-pro", "kimi-k3.1-pro"), ("gemini-3.1-pro-preview", "gemini-3.1-pro-preview"),
+                       ("x-ai/grok-4.7", "grok-4.7"), ("qwen3.8-max", "qwen3.8-max")):
+        assert metrics.price_for(p, model)[0] == key, model
+    assert p["deepseek-flash"]["cache_read_per_mtok"] < p["deepseek-flash"]["input_per_mtok"]
+
+
+def test_restore_prices_keeps_own_rows():
+    merged = metrics.with_builtin_prices({"my-model": {"input_per_mtok": 1.0}, "gpt-6.2-sol": {"input_per_mtok": 9.0}})
+    assert merged["my-model"]["input_per_mtok"] == 1.0 and merged["gpt-6.2-sol"]["input_per_mtok"] == 9.0
+    assert "claude-opus-5-6" in merged
 
 
 def test_cost_uses_each_calls_model_and_both_directions(parts, monkeypatch):
@@ -158,3 +176,46 @@ def test_more_charts_render_accessibly():
     line = charts.line([("2026-12-31T10", 0.5), ("2026-12-31T11", 1.25)], "Cumulative cost", money=True)
     assert "$1.25" in line and "<title>" in line
     assert "No data" in charts.line([], "x")
+
+
+def test_switchboard_board_data(parts, monkeypatch):
+    register_stub(monkeypatch)
+    seed(parts.repo, parts.db)
+    repo, db = parts.repo, parts.db
+    k = repo.resolve_agent_key(repo.create_agent_key("C1", "claude-laptop", "admin", model="claude-opus-5-6"))
+    old = repo.resolve_agent_key(repo.create_agent_key("C1", "old", "admin"))
+    repo.revoke_agent_key(old["id"], "admin")
+    with db.tx() as c:
+        c.execute("UPDATE connection SET status='ok' WHERE name='a'")
+        c.execute("UPDATE connection SET status='needs_reauth', status_detail='cookie expired' WHERE name='b'")
+        c.execute("INSERT INTO query(id, case_id, connection_id, status, created_at) VALUES('Q-000009','C1',"
+                  "(SELECT id FROM connection WHERE name='a'),'running', '2026-12-31T10:16:00Z')")
+    b = metrics.switchboard(db, "C1")
+    assert [a["label"] for a in b["agents"]] == ["claude-laptop"] and b["agents"][0]["model"] == "claude-opus-5-6"
+    lines = {l["name"]: l for l in b["lines"]}
+    assert lines["a"]["live"] and lines["a"]["queries"] == 4 and lines["a"]["state"] == "ok"
+    assert not lines["b"]["live"] and lines["b"]["state"] == "needs sign-in"
+
+
+def test_switchboard_svg_draws_cords_lamps_and_labels():
+    board = {"case": {"id": "IR-1", "title": "Acme <ransomware>"},
+             "agents": [{"label": "claude", "model": "gpt-6.2-sol"}],
+             "lines": [{"name": "splunk-prod", "platform": "splunk", "state": "ok", "live": True, "queries": 12,
+                        "pending": 0, "url": "/cases/IR-1/connections/splunk-prod"},
+                       {"name": "kibana", "platform": "elastic", "state": "needs sign-in", "live": False, "queries": 0,
+                        "pending": 2, "url": "/cases/IR-1/connections/kibana"}]}
+    svg = charts.switchboard(board)
+    assert svg.startswith("<svg") and 'role="img"' in svg and "<title>" in svg
+    assert "splunk-prod" in svg and "needs sign-in" in svg and "gpt-6.2-sol" in svg and "2 waiting" in svg
+    assert svg.count('class="cord live"') == 1 and 'class="cord unplugged"' in svg
+    assert "&lt;ransomware&gt;" in svg and "<ransomware>" not in svg
+    assert 'href="/cases/IR-1/connections/splunk-prod"' in svg
+    empty = charts.switchboard({"case": {"id": "IR-2", "title": ""}, "agents": [], "lines": []})
+    assert "No connections yet" in empty and "No agent keys" in empty
+
+
+def test_price_keys_match_whatever_their_case():
+    prices = {"GLM-4.5": {"input_per_mtok": 1.0, "output_per_mtok": 2.0}}
+    assert metrics.price_for(prices, "glm-4.5")[0] == "GLM-4.5"
+    assert metrics.price_for(prices, "z-ai/GLM-4.5-air")[0] == "GLM-4.5"
+    assert metrics.price_for(prices, "glm-4.50") is None

@@ -4,7 +4,7 @@
 <p><a href="/cases/{{ case.id }}">← {{ case.id }}</a> · <a href="/cases/{{ case.id }}/queries">Flat history</a></p>
 <h1>Investigation by group</h1>
 {% for child in tree.children %}{% with g = child %}{% include "_group.html" %}{% endwith %}{% else %}<p>No groups yet. The agent creates them with <code>create_group</code>.</p>{% endfor %}
-{% if tree.queries or tree.findings or tree.notes %}
+{% if tree.queries or tree.notes %}
 <details class="group" open><summary><strong>Ungrouped</strong></summary>{% set node = tree %}{% include "_items.html" %}</details>
 {% endif %}
 {% endblock %}

@@ -1,4 +1,4 @@
-"""Admin views: dashboard, approvals, query history and detail, groups tree, findings, audit, export."""
+"""Admin views: dashboard, approvals, query history and detail, groups tree, audit, export."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ class Views:
 
     # ------------------------------------------------------------------ dashboard
     RANGES = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30)}
-    COST_PARTS = {"results read": "#257de0", "calls written": "#f47230", "context re-reads": "#00b894"}
+    COST_PARTS = {"results read": "#338ced", "calls written": "#e76624", "context re-reads": "#00a888"}  # dark slots 1-3
 
     async def dashboard(self, request: Request) -> Response:
         p = request.query_params
@@ -69,7 +69,12 @@ class Views:
         cost_rows = lambda items, name: [(name(r), {"results read": r["in_cost_usd"], "calls written": r["out_cost_usd"],
                                                     "context re-reads": r["context_cost_usd"]}) for r in items]
         cases = self.repo.list_cases()
+        live = [c for c in cases if c["status"] == "open" and (not case_id or c["id"] == case_id)]
+        if case_id and not live:
+            live = [c for c in cases if c["id"] == case_id]
+        boards = [{**b, "svg": charts.switchboard(b)} for b in (metrics.switchboard(self.s.db, c["id"]) for c in live[:4])]
         return self.w.render(request, "dashboard.html", {
+            "boards": boards, "boards_more": max(len(live) - 4, 0),
             "s": s, "f": filt, "range": rng, "cases": cases, "ranges": list(self.RANGES),
             "chart_time": charts.stacked_time(s["over_time"], keys),
             "chart_outcome": charts.stacked_bar([(r["platform"] or "?", r) for r in s["by_platform"]], outcome,
@@ -99,8 +104,6 @@ class Views:
             recent = self._queries(c["id"], "failed", limit=20)
             failed += [dict(q, case_id=c["id"]) for q in self._with_advice(c["id"], recent) if q.get("can_rerun")]
         failed.sort(key=lambda q: q["created_at"] or "", reverse=True)
-        proposed = db.execute("SELECT COUNT(*) FROM finding WHERE status='proposed'"
-                              + (" AND case_id=?" if case_id else ""), (case_id,) if case_id else ()).fetchone()[0]
         overview = []
         for c in scope:
             r = db.execute("SELECT COUNT(*), SUM(status='succeeded'), SUM(status='failed'), SUM(status='refused'), "
@@ -114,7 +117,7 @@ class Views:
                             + (" WHERE q.case_id=?" if case_id else "") + " ORDER BY q.created_at DESC LIMIT 12",
                             (case_id,) if case_id else ()).fetchall()
         return {"pending": sum(pending.values()), "reauth": reauth, "rerunnable": failed[:10],
-                "rerunnable_total": len(failed), "proposed": proposed, "overview": overview,
+                "rerunnable_total": len(failed), "overview": overview,
                 "recent": [dict(r) for r in recent],
                 "active_cases": sum(1 for c in scope if c["status"] == "open")}
 
@@ -238,15 +241,13 @@ class Views:
 
     # ------------------------------------------------------------------ groups
     def _tree(self, cid: str) -> list[dict]:
-        groups = {g["id"]: {**g, "children": [], "queries": [], "findings": [], "notes": []}
+        groups = {g["id"]: {**g, "children": [], "queries": [], "notes": []}
                   for g in self.repo.list_groups(cid)}
-        root = {"children": [], "queries": [], "findings": [], "notes": []}
+        root = {"children": [], "queries": [], "notes": []}
         for g in groups.values():
             (groups.get(g["parent_id"]) or root)["children"].append(g)
         for q in reversed(self._queries(cid, limit=1_000_000)):
             (groups.get(q["group_id"]) or root)["queries"].append(q)
-        for f in self.repo.list_findings(cid):
-            (groups.get(f["group_id"]) or root)["findings"].append(f)
         for n in self.repo.list_notes(cid):
             (groups.get(n["group_id"]) or root)["notes"].append(n)
         return root
@@ -278,19 +279,6 @@ class Views:
         self.repo.move_query(cid, qid, form.get("group_id") or None, ACTOR)
         return RedirectResponse(f"/cases/{cid}/groups", 303)
 
-    # ------------------------------------------------------------------ findings
-    async def findings(self, request: Request) -> Response:
-        cid = request.path_params["cid"]
-        return self.w.render(request, "findings.html", {"case": self.repo.get_case(cid),
-                                                        "findings": self.repo.list_findings(cid),
-                                                        "groups": {g["id"]: g for g in self.repo.list_groups(cid)}})
-
-    async def review(self, request: Request, form) -> Response:
-        cid, fid = request.path_params["cid"], request.path_params["fid"]
-        self.repo.review_finding(cid, fid, form.get("decision") or "", (form.get("note") or "").strip(), ACTOR)
-        return RedirectResponse(f"/cases/{cid}/findings", 303)
-
-    # ------------------------------------------------------------------ audit & export
     async def audit(self, request: Request) -> Response:
         cid = request.path_params["cid"]
         log = self.s.auditor.for_case(cid)
@@ -343,8 +331,6 @@ class Views:
             Route("/cases/{cid}/queries/{qid}/move", p(self.move_query, True), methods=["POST"]),
             Route("/cases/{cid}/groups", p(self.groups), methods=["GET"]),
             Route("/cases/{cid}/groups/{gid}", p(self.group_action, True), methods=["POST"]),
-            Route("/cases/{cid}/findings", p(self.findings), methods=["GET"]),
-            Route("/cases/{cid}/findings/{fid}/review", p(self.review, True), methods=["POST"]),
             Route("/cases/{cid}/audit", p(self.audit), methods=["GET"]),
             Route("/cases/{cid}/export", p(self.export), methods=["GET"]),
         ]
