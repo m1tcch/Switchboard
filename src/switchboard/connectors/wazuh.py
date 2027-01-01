@@ -91,6 +91,7 @@ def _with_time(query: str, tf: str, start: str, end: str) -> str:
 
 class WazuhConnector(ElasticConnector):
     platform = "wazuh"
+    display = "Wazuh indexer"
     proxy_mode = "dashboard"
     auth_methods = ("basic", "session_cookie")
     tools = {
@@ -140,6 +141,9 @@ class WazuhConnector(ElasticConnector):
         mode = config.get("mode") or "indexer"
         if mode not in ("indexer", "dashboard"):
             raise SwitchboardError("mode must be 'indexer' or 'dashboard'")
+        if mode == "dashboard" and urlsplit(url).port == 9200:
+            raise SwitchboardError("Port 9200 is the Wazuh indexer: set Connect through to 'Wazuh indexer API', or "
+                                   "give the Wazuh dashboard URL (usually https://host without a port) for dashboard mode.")
         api = (config.get("api_url") or "").strip().rstrip("/") or None
         if api and not re.match(r"^https://[^\s/?#]+$", api):
             raise SwitchboardError("api_url must look like https://host:55000")
