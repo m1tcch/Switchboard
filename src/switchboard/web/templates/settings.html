@@ -14,20 +14,22 @@
   <label for="cm">Default model</label>
   <select id="cm" name="cost_model">{% for m in prices %}<option {% if m == cost_model %}selected{% endif %}>{{ m }}</option>{% endfor %}</select>
   <div class="span">
-  <table class="prices"><thead><tr><th>Model id (prefix)</th><th>Input $/MTok</th><th>Output $/MTok</th></tr></thead><tbody>
+  <table class="prices"><thead><tr><th>Model id (prefix)</th><th>Input $/MTok</th><th>Output $/MTok</th><th>Cache read $/MTok</th></tr></thead><tbody>
   {% for m, p in prices.items() %}
     <tr><td><input name="price_model_{{ loop.index0 }}" value="{{ m }}" aria-label="Model id"></td>
         <td><input name="price_in_{{ loop.index0 }}" value="{{ p.input_per_mtok }}" type="number" step="any" min="0" aria-label="Input price for {{ m }}"></td>
-        <td><input name="price_out_{{ loop.index0 }}" value="{{ p.output_per_mtok if p.output_per_mtok is defined else '' }}" type="number" step="any" min="0" placeholder="5 × input" aria-label="Output price for {{ m }}"></td></tr>
+        <td><input name="price_out_{{ loop.index0 }}" value="{{ p.output_per_mtok if p.output_per_mtok is defined else '' }}" type="number" step="any" min="0" placeholder="5 × input" aria-label="Output price for {{ m }}"></td>
+        <td><input name="price_cache_{{ loop.index0 }}" value="{{ p.cache_read_per_mtok if p.cache_read_per_mtok is defined else '' }}" type="number" step="any" min="0" placeholder="10% of input" aria-label="Cache read price for {{ m }}"></td></tr>
   {% endfor %}
   {% for i in range(prices|length, prices|length + 3) %}
     <tr><td><input name="price_model_{{ i }}" placeholder="add a model, e.g. gpt-5" aria-label="New model id"></td>
         <td><input name="price_in_{{ i }}" type="number" step="any" min="0" aria-label="Input price"></td>
-        <td><input name="price_out_{{ i }}" type="number" step="any" min="0" aria-label="Output price"></td></tr>
+        <td><input name="price_out_{{ i }}" type="number" step="any" min="0" aria-label="Output price"></td>
+        <td><input name="price_cache_{{ i }}" type="number" step="any" min="0" aria-label="Cache read price"></td></tr>
   {% endfor %}
   </tbody></table>
-  <p class="meta">Clear a model id to remove its row. Cache reads are priced at 10% of input.</p>
-  <label><input type="checkbox" name="restore_prices"> Restore the built-in Claude prices (list prices as of 2026-12-10)</label>
+  <p class="meta">Clear a model id to remove its row. A blank cache price means 10% of input.</p>
+  <label><input type="checkbox" name="restore_prices"> Add back the built-in prices (Claude, OpenAI, Gemini, Grok, GLM, Kimi, DeepSeek, Qwen, Mistral); your own rows are kept</label>
   </div>
   <span></span><button>Save</button>
 </form>

@@ -41,6 +41,11 @@ class FakeElastic:
                                                                    "uniq": {"value": 5}}]}}}
         if p.endswith("/_count"):
             return 200, {"count": 2}
+        if p.endswith("/_eql/search"):
+            self.eql_body = body
+            return 200, {"took": 2, "hits": {"total": {"value": 2}, "sequences": [
+                {"join_keys": ["cdm-ser-las-02"], "events": [{"_index": "logs-a", "_id": "e1", "_source": DOCS[0]["_source"]},
+                                                          {"_index": "logs-a", "_id": "e2", "_source": DOCS[1]["_source"]}]}]}}
         if p == "/_query":
             return 200, {"columns": [{"name": "host.name", "type": "keyword"}, {"name": "c", "type": "long"}],
                          "values": [["cdm-ser-las-02", 2], ["phq-ser-inf-01", 0]]}
@@ -70,6 +75,8 @@ class FakeElastic:
     ("POST", "/_query", {"query": "FROM logs-* | LIMIT 1"}),
     ("GET", "/.ds-logs-x/_doc/abc%2Fdef", None),
     ("POST", "/logs-*,-logs-old/_count", {"query": {"term": {"a": 1}}}),
+    ("POST", "/logs-*/_eql/search", {"query": "process where process.name == \"x\"", "size": 10}),
+    ("GET", "/_data_stream/logs-*", None),
 ])
 def test_guard_allows_reads(method, path, body):
     guard.check_request(method, path, None, body)
@@ -92,6 +99,8 @@ def test_guard_allows_reads(method, path, body):
     ("POST", "/_snapshot/repo/snap/_restore", {}),
     ("POST", "/logs-*/_search", {"aggs": {"all": {"global": {}, "aggs": {"n": {"value_count": {"field": "x"}}}}}}),
     ("POST", "/logs-*/_search", {"aggs": {"h": {"terms": {"field": "host"}, "aggs": {"g": {"global": {}}}}}}),
+    ("POST", "/logs-*/_eql/search", {"query": "any where true", "keep_on_completion": True}),
+    ("DELETE", "/_eql/search/abc", None),
 ])
 def test_guard_blocks_writes(method, path, body):
     with pytest.raises(guard.ReadOnlyViolation):
@@ -224,3 +233,31 @@ def test_kibana_login_stores_sid_only():
     sec = c.sign_in(conn, "basic", {"username": "u", "password": "pw-123"}, http)
     assert sec == {"type": "cookie", "cookie_name": "sid", "value": "Fe26.2**abc", "username": "u",
                    "obtained_at": sec["obtained_at"]}
+
+
+def test_eql_sequence_rows_and_time_filter(parts, monkeypatch):
+    eng, agent, fake = make(parts, monkeypatch)
+    q = 'sequence by host.name [process where event.code == "7045"] [authentication where true]'
+    out = eng.submit(agent, "es", q, "service install then logon", "-1h", options={"language": "eql", "index": "logs-*"})
+    assert out["status"] == "succeeded", out
+    assert [r["_id"] for r in out["rows"]] == ["e1", "e2"]
+    assert out["rows"][0]["sequence"] == 0 and out["rows"][1]["join_keys"] == ["cdm-ser-las-02"]
+    assert fake.eql_body["query"] == q and "range" in json.dumps(fake.eql_body["filter"])
+
+
+def test_eql_needs_index_and_text():
+    from switchboard.util import Refused
+    c = ElasticConnector()
+    with pytest.raises(Refused):
+        c.check_query("process where true", {"language": "eql"})
+    with pytest.raises(Refused):
+        c.check_query("  ", {"language": "eql", "index": "logs-*"})
+
+
+def test_every_connector_gives_hunting_examples():
+    from switchboard import connectors
+    for name in connectors.platforms():
+        ex = connectors.get(name).examples
+        assert len(ex) >= 3 and all(e.get("purpose") and e.get("query") for e in ex), name
+        for e in ex:  # a starter the guard refuses would teach the agent the wrong thing
+            connectors.get(name).check_query(e["query"], e.get("options") or {})

@@ -40,8 +40,9 @@ def record_usage(db, case_id: str, agent_key_id: int | None, tool: str, tokens: 
                   "VALUES(?,?,?,?,?,?,?,?)", (case_id, agent_key_id, tool, query_id, tokens, out_tokens, model, utcnow()))
 
 
-# USD per million tokens (Anthropic first-party API list prices, 2026-12-10). Cache reads default to 10% of
-# input. Family keys price unknown versions. Editable in Settings; add other vendors' models there.
+# USD per million tokens, list prices from each vendor's own page (Claude: 2026-12-10, others: 2027-01-01).
+# Cache reads default to 10% of input. Family keys price unknown versions. Editable in Settings.
+# shortcut: long-context tiers and time-of-day rates are ignored (the base rate is used); fine for estimates.
 DEFAULT_PRICES = {
     "claude-fable-5-2": {"input_per_mtok": 8.0, "output_per_mtok": 40.0},
     "claude-fable-5-1": {"input_per_mtok": 10.0, "output_per_mtok": 50.0},
@@ -64,6 +65,88 @@ DEFAULT_PRICES = {
     "claude-haiku-5-5": {"input_per_mtok": 0.10, "output_per_mtok": 0.50},
     "claude-haiku-4-5": {"input_per_mtok": 1.0, "output_per_mtok": 5.0},
     "claude-haiku": {"input_per_mtok": 0.10, "output_per_mtok": 0.50},
+    # OpenAI (developers.openai.com/api/docs/pricing, read 2027-01-01; rates for prompts up to 272K)
+    "gpt-6.3-astra": {"input_per_mtok": 8, "cache_read_per_mtok": 0.4, "output_per_mtok": 40},
+    "gpt-6.2-astra": {"input_per_mtok": 8, "cache_read_per_mtok": 0.4, "output_per_mtok": 40},
+    "gpt-6-astra": {"input_per_mtok": 10, "cache_read_per_mtok": 1.0, "output_per_mtok": 50},
+    "gpt-6.2-sol": {"input_per_mtok": 2, "cache_read_per_mtok": 0.1, "output_per_mtok": 10},
+    "gpt-6.1-sol": {"input_per_mtok": 2, "cache_read_per_mtok": 0.1, "output_per_mtok": 10},
+    "gpt-6-sol": {"input_per_mtok": 2, "cache_read_per_mtok": 0.2, "output_per_mtok": 10},
+    "gpt-6.1-terra": {"input_per_mtok": 1, "cache_read_per_mtok": 0.05, "output_per_mtok": 5},
+    "gpt-6-luna": {"input_per_mtok": 0.1, "cache_read_per_mtok": 0.01, "output_per_mtok": 0.5},
+    "gpt-5.6-sol": {"input_per_mtok": 5, "cache_read_per_mtok": 0.5, "output_per_mtok": 30},
+    "gpt-5.6-terra": {"input_per_mtok": 2, "cache_read_per_mtok": 0.2, "output_per_mtok": 12},
+    "gpt-5.6-luna": {"input_per_mtok": 0.2, "cache_read_per_mtok": 0.02, "output_per_mtok": 1.2},
+    "gpt-5.5": {"input_per_mtok": 5, "cache_read_per_mtok": 0.5, "output_per_mtok": 30},
+    "gpt-5.5-pro": {"input_per_mtok": 30, "cache_read_per_mtok": 30, "output_per_mtok": 180},
+    "gpt-5.4": {"input_per_mtok": 2.5, "cache_read_per_mtok": 0.25, "output_per_mtok": 15},
+    "gpt-5.4-pro": {"input_per_mtok": 30, "cache_read_per_mtok": 30, "output_per_mtok": 180},
+    "gpt-5.4-mini": {"input_per_mtok": 0.75, "cache_read_per_mtok": 0.075, "output_per_mtok": 4.5},
+    "gpt-5.4-nano": {"input_per_mtok": 0.2, "cache_read_per_mtok": 0.02, "output_per_mtok": 1.25},
+    "gpt-5.2": {"input_per_mtok": 1.75, "cache_read_per_mtok": 0.175, "output_per_mtok": 14},
+    "gpt-5.2-pro": {"input_per_mtok": 21, "cache_read_per_mtok": 21, "output_per_mtok": 168},
+    "gpt-5.1": {"input_per_mtok": 1.25, "cache_read_per_mtok": 0.125, "output_per_mtok": 10},
+    "gpt-4.1": {"input_per_mtok": 2, "cache_read_per_mtok": 0.5, "output_per_mtok": 8},
+    "gpt-4.1-mini": {"input_per_mtok": 0.4, "cache_read_per_mtok": 0.1, "output_per_mtok": 1.6},
+    "gpt-4o": {"input_per_mtok": 2.5, "cache_read_per_mtok": 1.25, "output_per_mtok": 10},
+    "gpt-4o-mini": {"input_per_mtok": 0.15, "cache_read_per_mtok": 0.075, "output_per_mtok": 0.6},
+    # Z.ai GLM (docs.z.ai pricing, international USD)
+    "glm-5.4": {"input_per_mtok": 1.4, "cache_read_per_mtok": 0.26, "output_per_mtok": 4.4},
+    "glm-5.3": {"input_per_mtok": 1.4, "cache_read_per_mtok": 0.26, "output_per_mtok": 4.4},
+    "glm-5.2": {"input_per_mtok": 1.4, "cache_read_per_mtok": 0.26, "output_per_mtok": 4.4},
+    "glm-5.1": {"input_per_mtok": 1.4, "cache_read_per_mtok": 0.26, "output_per_mtok": 4.4},
+    "glm-5": {"input_per_mtok": 1.0, "cache_read_per_mtok": 0.2, "output_per_mtok": 3.2},
+    "glm-5.3-flashx": {"input_per_mtok": 0.37, "cache_read_per_mtok": 0.075, "output_per_mtok": 1.25},
+    "glm-5.3-flash": {"input_per_mtok": 0.15, "cache_read_per_mtok": 0.03, "output_per_mtok": 0.5},
+    "glm-4.7": {"input_per_mtok": 0.6, "cache_read_per_mtok": 0.11, "output_per_mtok": 2.2},
+    "glm-4.6": {"input_per_mtok": 0.6, "cache_read_per_mtok": 0.11, "output_per_mtok": 2.2},
+    "glm-4.5": {"input_per_mtok": 0.6, "cache_read_per_mtok": 0.11, "output_per_mtok": 2.2},
+    "glm-4.5-air": {"input_per_mtok": 0.2, "cache_read_per_mtok": 0.03, "output_per_mtok": 1.1},
+    "glm-4.7-flashx": {"input_per_mtok": 0.07, "cache_read_per_mtok": 0.01, "output_per_mtok": 0.4},
+    "glm-4.7-flash": {"input_per_mtok": 0, "cache_read_per_mtok": 0, "output_per_mtok": 0},
+    "glm-4.5-flash": {"input_per_mtok": 0, "cache_read_per_mtok": 0, "output_per_mtok": 0},
+    # Moonshot Kimi: NOT confirmed on platform.kimi.ai (prices from third-party listings, Dec 2026); check before relying
+    "kimi-k3.1-pro": {"input_per_mtok": 2.0, "cache_read_per_mtok": 0.2, "output_per_mtok": 10},
+    "kimi-k3.1-pro-highspeed": {"input_per_mtok": 4.0, "cache_read_per_mtok": 0.2, "output_per_mtok": 20},
+    "kimi-k3.2-flash": {"input_per_mtok": 0.3, "cache_read_per_mtok": 0.03, "output_per_mtok": 1.2},
+    # DeepSeek (api-docs.deepseek.com): peak rates; off-peak is half
+    "deepseek-flash": {"input_per_mtok": 0.3, "cache_read_per_mtok": 0.006, "output_per_mtok": 1.2},
+    "deepseek-v4-flash": {"input_per_mtok": 0.3, "cache_read_per_mtok": 0.006, "output_per_mtok": 1.2},
+    "deepseek-v4-pro": {"input_per_mtok": 1.32, "cache_read_per_mtok": 0.044, "output_per_mtok": 3.96},
+    # Google Gemini (aistudio.google.com/docs/pricing; 3.1 Pro rate for prompts up to 200K)
+    "gemini-4-carbon": {"input_per_mtok": 4, "cache_read_per_mtok": 0.2, "output_per_mtok": 20},
+    "gemini-4-neon": {"input_per_mtok": 3, "cache_read_per_mtok": 0.15, "output_per_mtok": 15},
+    "gemini-4-hydrogen": {"input_per_mtok": 1.5, "cache_read_per_mtok": 0.075, "output_per_mtok": 7.5},
+    "gemini-helium": {"input_per_mtok": 1.5, "cache_read_per_mtok": 0.075, "output_per_mtok": 7.5},
+    "gemini-3.1-pro-preview": {"input_per_mtok": 2, "cache_read_per_mtok": 0.2, "output_per_mtok": 12},
+    "gemini-3.8-flash": {"input_per_mtok": 1.5, "cache_read_per_mtok": 0.15, "output_per_mtok": 7.5},
+    "gemini-3.6-flash": {"input_per_mtok": 1.5, "cache_read_per_mtok": 0.15, "output_per_mtok": 7.5},
+    "gemini-3-flash-preview": {"input_per_mtok": 0.5, "cache_read_per_mtok": 0.05, "output_per_mtok": 3},
+    "gemini-3.5-flash-lite": {"input_per_mtok": 0.3, "cache_read_per_mtok": 0.03, "output_per_mtok": 2.5},
+    "gemini-3.1-flash-lite": {"input_per_mtok": 0.25, "cache_read_per_mtok": 0.025, "output_per_mtok": 1.5},
+    "gemini-2.5-flash-lite": {"input_per_mtok": 0.1, "cache_read_per_mtok": 0.01, "output_per_mtok": 0.4},
+    # xAI Grok (docs.grok.com; rates below the long-context threshold)
+    "grok-5-beta": {"input_per_mtok": 1, "cache_read_per_mtok": 0.1, "output_per_mtok": 3},
+    "grok-4.7": {"input_per_mtok": 2, "cache_read_per_mtok": 0.5, "output_per_mtok": 6},
+    "grok-4.6": {"input_per_mtok": 2, "cache_read_per_mtok": 0.5, "output_per_mtok": 6},
+    "grok-4.5": {"input_per_mtok": 2, "cache_read_per_mtok": 0.3, "output_per_mtok": 6},
+    "grok-4.3": {"input_per_mtok": 1.25, "cache_read_per_mtok": 0.2, "output_per_mtok": 2.5},
+    "grok-4.20": {"input_per_mtok": 1.25, "cache_read_per_mtok": 0.2, "output_per_mtok": 2.5},
+    # Mistral (docs.mistral.ai pricing; ids are the page's slugs)
+    "mistral-large-4": {"input_per_mtok": 0.7, "cache_read_per_mtok": 0.07, "output_per_mtok": 2.1},
+    "mistral-small-4": {"input_per_mtok": 0.15, "cache_read_per_mtok": 0.015, "output_per_mtok": 0.6},
+    "magistral-medium": {"input_per_mtok": 2, "cache_read_per_mtok": 0.2, "output_per_mtok": 5},
+    "magistral-small": {"input_per_mtok": 0.5, "cache_read_per_mtok": 0.05, "output_per_mtok": 1.5},
+    # Alibaba Qwen (Model Studio international, 2026-12-31; cache reads assumed 10% of input)
+    "qwen4-max": {"input_per_mtok": 1.5, "cache_read_per_mtok": 0.15, "output_per_mtok": 4.5},
+    "qwen3.8-max": {"input_per_mtok": 2, "cache_read_per_mtok": 0.2, "output_per_mtok": 6},
+    "qwen3.7-max": {"input_per_mtok": 2.5, "cache_read_per_mtok": 0.25, "output_per_mtok": 7.5},
+    "qwen-max": {"input_per_mtok": 1.6, "cache_read_per_mtok": 0.16, "output_per_mtok": 6.4},
+    "qwen3.7-plus": {"input_per_mtok": 0.4, "cache_read_per_mtok": 0.04, "output_per_mtok": 1.6},
+    "qwen3.6-plus": {"input_per_mtok": 0.5, "cache_read_per_mtok": 0.05, "output_per_mtok": 3},
+    "qwen-plus": {"input_per_mtok": 0.4, "cache_read_per_mtok": 0.04, "output_per_mtok": 1.2},
+    "qwen3.8-flash": {"input_per_mtok": 0.15, "cache_read_per_mtok": 0.015, "output_per_mtok": 0.47},
+    "qwen-flash": {"input_per_mtok": 0.05, "cache_read_per_mtok": 0.005, "output_per_mtok": 0.4},
 }
 DEFAULT_MODEL = "claude-opus-5-6"
 SESSION_GAP_SECONDS = 30 * 60  # a pause this long is taken as a new agent session (empty context)
@@ -71,17 +154,23 @@ CONTEXT_CAP = 150_000  # compaction trims context around here, so re-reads stop 
 
 
 def price_for(prices: dict, model: str | None) -> tuple[str, dict] | None:
-    """Exact model id, else the longest price key it starts with (Bedrock/Vertex prefixes ignored)."""
+    """Exact model id, else the longest price key it starts with at a separator (vendor prefixes ignored)."""
     if not model:
         return None
     m = model.strip().lower()
     i = m.find("claude-")
-    m = m[i:] if i > 0 else m
+    m = m[i:] if i > 0 else m.rsplit("/", 1)[-1]  # us.anthropic.claude-..., openai/gpt-..., x-ai/grok-...
     if m in prices:
         return m, prices[m]
-    keys = [k for k in prices if m.startswith(k.lower())]
+    # claude-opus-5-5 prices claude-opus-5-5-20260601 and claude-opus-5-5[1m], never claude-opus-5-50
+    keys = [k for k in prices if m.startswith(k.lower()) and not m[len(k)].isalnum()]
     k = max(keys, key=len, default=None)
     return (k, prices[k]) if k else None
+
+
+def with_builtin_prices(prices: dict) -> dict:
+    """The built-in table plus the analyst's own rows; their edits win."""
+    return {**DEFAULT_PRICES, **(prices or {})}
 
 
 def _rates(p: dict) -> tuple[float, float, float]:

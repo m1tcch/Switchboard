@@ -51,7 +51,7 @@ DESCRIPTIONS = {
                              "time_from?, time_to?, options?, group_id?}."),
     "get_query": ("Status and result rows of a query (page with offset/limit)."),
     "list_queries": ("This case's query history, newest first."),
-    "describe": ("Discover what a connection holds (Elastic: indices, fields; Sentinel: tables, "
+    "describe": ("Discover what a connection holds (Elastic: indices, data_streams, fields; Sentinel: tables, "
                  "table_plans; Splunk: indexes, sourcetypes, fields; SecOps: rules)."),
     "lookup": ("Run a platform lookup listed in status (e.g. list_incidents, get_incident, "
                              "get_document)."),
@@ -121,7 +121,7 @@ class AgentTools:
                           "status_detail": c["status_detail"], "auth_method": c["auth_method"],
                           "write_capable_credential": (c["probe"] or {}).get("write_capable"),
                           "approval_mode": c["approval_mode"] or case["approval_mode"],
-                          "query_language": cn.languages, "lookups": cn.tools,
+                          "query_language": cn.languages, "examples": list(cn.examples), "lookups": cn.tools,
                           "time_policy": self.engine.policy_for(case, c).as_dict()})
         return self._out(agent, "status", {
             "case": {"id": case["id"], "title": case["title"], "status": case["status"],

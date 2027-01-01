@@ -134,6 +134,19 @@ class SentinelConnector(Connector):
              "list_alerts": "Defender alerts_v2: args {filter?, top?}"}
     languages = ("KQL. options.api = log_analytics (default, the Sentinel workspace) or hunting (Defender XDR "
                  "advanced hunting). The time range is sent as the API timespan.")
+    examples = (
+        {"purpose": "Sign-ins for a user, with outcome and source",
+         "query": 'SigninLogs | where UserPrincipalName =~ "alice@contoso.com" | project TimeGenerated, IPAddress, '
+                  'AppDisplayName, ResultType, ResultDescription, Location | order by TimeGenerated desc'},
+        {"purpose": "New services installed (Windows 7045)",
+         "query": "SecurityEvent | where EventID == 7045 | summarize n = count() by Computer, tostring(EventData) "
+                  "| order by n desc"},
+        {"purpose": "Encoded PowerShell on endpoints (Defender)", "options": {"api": "hunting"},
+         "query": 'DeviceProcessEvents | where FileName =~ "powershell.exe" and ProcessCommandLine has_any '
+                  '("-enc", "-EncodedCommand") | project Timestamp, DeviceName, AccountName, ProcessCommandLine'},
+        {"purpose": "Which tables hold data in this window",
+         "query": "union withsource=Table * | summarize n = count() by Table | order by n desc"},
+    )
     config_fields = (
         {"name": "tenant_id", "label": "Tenant id", "placeholder": "00000000-0000-0000-0000-000000000000"},
         {"name": "workspace_id", "label": "Log Analytics workspace id",
