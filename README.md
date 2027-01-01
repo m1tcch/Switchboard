@@ -30,7 +30,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/dashboard.jpg" alt="Switchboard dashboard: 7 queries for case IR-2026-042, 3 succeeded, 2 refused by Switchboard, 2 waiting for approval, with charts of queries over time, by platform, rows by connection and estimated agent tokens" width="900">
+  <img src="assets/screenshots/dashboard.jpg" alt="Switchboard dashboard: a patch panel per open case, with agent keys plugged into the case and cords to each connection; Wazuh and SecOps carry live traffic, the Kibana connection hangs unplugged because it needs sign-in" width="900">
 </p>
 
 <p align="center"><sub>The case in the screenshots is made up, and so is its data.</sub></p>
@@ -40,7 +40,7 @@
 - **The agent never sees a credential.** API keys, passwords, session cookies and OAuth tokens live in Switchboard's encrypted store. You enter them in the admin UI, and they are never shown back, not even to you.
 - **Read-only, even when the account isn't.** Customers can't always give you a read-only role. Switchboard enforces it anyway: an allow-list of read API calls per platform, plus query checks such as the KQL control-command guard and the Elastic write-API guard. It also tells you when a credential *could* write.
 - **You stay in control of the customer's platform.** Every search needs a time range and has a maximum span. Concurrency and rate limits protect production clusters, metered log tiers and API quotas shared with other integrations. Approve each query, approve batches, or let it run on auto.
-- **Every claim is backed by evidence.** Each result is stored with a SHA-256 hash. When the agent records a finding, Switchboard checks every cited value against the stored rows before accepting it.
+- **Every claim is backed by evidence.** Each result is stored with a SHA-256 hash. Findings stay in the agent's own report; before it writes one, `check_evidence` confirms every cited value is really in the stored rows, without storing the claim.
 - **Everything is logged.** Each case has its own HMAC hash-chained audit log covering who asked, why, what was sent, what came back, and who approved it. `switchboard verify` detects tampering.
 - **Fits the way you investigate.** The agent groups its work under hypotheses, phases or systems ("Initial access", "FS02", "CVE abuse"). You review it as a collapsible tree.
 - **Works where MCP is blocked.** Agents connect over MCP or over a plain HTTPS/JSON web API with the same tools, checks and audit.
@@ -48,9 +48,9 @@
 
 ## Screenshots
 
-| Approvals | Investigation by group | Evidence and audit trail |
-|---|---|---|
-| <img src="assets/screenshots/approvals.jpg" alt="A batch of two queries waiting for approval, with purpose, time range and query text" width="300"> | <img src="assets/screenshots/groups.jpg" alt="Queries, findings and notes grouped under a phase, a hypothesis and a system" width="300"> | <img src="assets/screenshots/query-evidence.jpg" alt="Result rows of a query and the audit records for it" width="300"> |
+| Approvals | A case and its connections |
+|---|---|
+| <img src="assets/screenshots/approvals.jpg" alt="Two Splunk queries waiting for approval, with purpose, time range and query text" width="440"> | <img src="assets/screenshots/case.jpg" alt="A case page: the patch panel for the case and its connections with sign-in status" width="440"> |
 
 ## Install
 
@@ -111,30 +111,31 @@ curl -s http://127.0.0.1:8765/api/v1/status -H "Authorization: Bearer $SWITCHBOA
 
 | Area | What you get |
 |---|---|
-| **Agent access** | MCP (streamable HTTP) at `/mcp` and a JSON web API at `/api/v1`, with 12 tools: `status`, `query`, `submit_batch`, `get_query`, `list_queries`, `describe`, `lookup`, `create_group`, `list_groups`, `move_query`, `record_finding`, `add_note`. One agent key per case |
+| **Agent access** | MCP (streamable HTTP) at `/mcp` and a JSON web API at `/api/v1`, with 12 tools: `status`, `query`, `submit_batch`, `get_query`, `list_queries`, `describe`, `lookup`, `create_group`, `list_groups`, `move_query`, `check_evidence`, `add_note`. One agent key per case. `status` returns hunting examples for every connection, so the agent starts with queries that pass the guards |
 | **Sign-in methods** | API key or token, basic, session cookie, OAuth device code (sign in as yourself), OAuth client credentials. The method can differ per connection, because the access you're given won't always be the same |
 | **Connection setup** | A form per platform: pick the platform and sign-in method and fill in labelled fields (URL, mode, TLS, timeouts). Query limits and caller headers are form fields too; raw JSON stays available under "Advanced" |
-| **Read-only guard** | Per-platform allow-list of HTTP routes and methods, checked before any credential is attached. Query-language guards: KQL control commands and plugins, Elastic write APIs, scripts and ES\|QL commands, SPL limited to a list of read-only commands (so `collect`, `outputlookup`, `sendemail`, `rest`, `map`, `from` and unknown app commands are refused), checked again after Splunk's parser expands macros. Google SecOps: GET-only UDM search and rule listing |
+| **Read-only guard** | Per-platform allow-list of HTTP routes and methods, checked before any credential is attached. Query-language guards: KQL control commands and plugins, Elastic write APIs, scripts and ES\|QL commands, SPL limited to a list of read-only commands (so `collect`, `outputlookup`, `sendemail`, `rest`, `map`, `from` and unknown app commands are refused), checked again after Splunk's parser expands macros. Google SecOps: GET-only UDM search and rule listing. Wazuh: GET-only server API routes, and PPL without `ml`, `ad`, `kmeans`, joins, lookups or subqueries |
 | **Query controls** | Agent-set time ranges (ISO 8601 or `-24h`/`-7d`), a default range and a maximum span, concurrency and rate limits per connection, costly-query detection (for example Sentinel Basic/Auxiliary tables). Each can be set globally, per case or per connection |
 | **Approvals** | Manual, batch or auto per case, overridable per connection. One inbox at `/approvals` for every open case, with a count in the top bar. Approve or reject single queries, whole batches or everything in a case, with notes |
 | **Reruns** | A failed query can be rerun as-is from its page or in bulk from the history, when the error wasn't the query's fault: timeouts, network errors, a busy platform, a restart, or an expired sign-in once you've signed in again. Query errors such as bad syntax go back to the agent |
-| **Evidence & findings** | Every result stored as content-addressed JSON with SHA-256. Findings must cite query, row and exact values, checked on submission. You confirm or reject each finding |
+| **Evidence** | Every result stored as content-addressed JSON with SHA-256. Findings live in the agent's report, not in Switchboard: `check_evidence` verifies the query, row and exact values a claim cites, and logs the check |
 | **Audit** | Per-case and server HMAC hash chains. Every tool call, HTTP request, refusal, approval and sign-in is recorded. `switchboard verify` checks them |
-| **Investigation tree** | Nested groups (hypothesis, phase, system, topic) holding queries, findings and notes. Rename, move, merge, and set hypothesis status |
-| **Dashboards** | Updates itself every 10 seconds. Success rate, query time (median and p95), volume, what needs you (approvals, connections to sign in to, failures you can rerun, proposed findings), a case overview and recent queries. Charts: queries over time, outcome by platform, cumulative cost, cost by model and by agent key, rows by connection, all with a table view |
-| **Cost estimates** | Priced at the model the agent reports (`status(model=…)`, an `X-Switchboard-Model` header, or the model set on its key), with built-in Claude list prices you can edit in Settings and add other models to. Three parts: results the agent read, calls it wrote, and context re-read on later turns. Estimates only: Switchboard can't see the agent's own reasoning or other tools |
+| **Investigation tree** | Nested groups (hypothesis, phase, system, topic) holding queries and notes. Rename, move, merge, and set hypothesis status |
+| **Dashboards** | Updates itself every 10 seconds. Success rate, query time (median and p95), volume, what needs you (approvals, connections to sign in to, failures you can rerun), a patch-panel view per open case showing which agents and connections are plugged in and which lines carry traffic right now, a case overview and recent queries. Charts: queries over time, outcome by platform, cumulative cost, cost by model and by agent key, rows by connection, all with a table view |
+| **Cost estimates** | Priced at the model the agent reports (`status(model=…)`, an `X-Switchboard-Model` header, or the model set on its key), with built-in list prices (including cache reads) for Claude, OpenAI GPT, Google Gemini, xAI Grok, DeepSeek, Z.ai GLM, Moonshot Kimi, Mistral and Qwen, which you can edit in Settings and add to. Vendor prefixes such as `openrouter/…` are ignored when matching. On an existing install, click "Add back the built-in prices" in Settings to get the new vendors; your own rows are kept. Three parts: results the agent read, calls it wrote, and context re-read on later turns. Estimates only: Switchboard can't see the agent's own reasoning or other tools |
 | **Caller identity** | Configurable User-Agent (Chrome by default), client hints and extra headers per connection |
-| **Export** | Per-case zip: audit log, evidence files, queries CSV, findings, notes, groups, and the audit head hash |
+| **Export** | Per-case zip: audit log, evidence files, queries CSV, notes, groups, findings recorded by older versions, and the audit head hash |
 
 ## Platforms
 
 | Platform | Status | Sign-in methods |
 |---|---|---|
-| Elastic / Kibana | ✅ built | API key, basic, session cookie (Kibana `sid`), cookie sign-in confirmed on a real instance |
+| Elastic / Kibana | ✅ built | API key, basic, session cookie (Kibana `sid`), cookie sign-in confirmed on a real instance. Query DSL, ES\|QL, EQL (including sequences) and counts |
 | Microsoft Sentinel / Log Analytics / Defender XDR | ✅ built | OAuth device code, OAuth client credentials |
 | Splunk | ✅ built | token, basic (session key), Splunk Web session cookie |
 | CrowdStrike Falcon | 🛠 next | OAuth client, browser login |
 | SentinelOne | 🛠 next | API token, browser login |
+| Wazuh | ✅ built | indexer basic, Wazuh dashboard login or session cookie; server API user for agent inventory, SCA, FIM, rules and MITRE lookups. Query DSL, PPL and counts over `wazuh-alerts-*` |
 | Google SecOps | ✅ built | service account key, your own gcloud sign-in (refreshes itself), pasted access token. Chronicle API or the legacy Backstory API |
 | Velociraptor | 📋 planned | client certificate |
 
@@ -177,13 +178,13 @@ The full design is in [docs/superpowers/specs/2026-12-31-switchboard-design.md](
 
 ## Project status
 
-Alpha. 280+ tests, and a local smoke test of the whole flow:
+Alpha. 370+ tests, and a local smoke test of the whole flow:
 
 - the UI, a credential check against an unreachable host, an agent key used over both MCP and the web API;
 - approve, run and audit, plus a refused write attempt;
 - the dashboards.
 
-Not yet tested: the Docker image, TLS serving, the Sentinel device-code sign-in against Microsoft, any real Sentinel, Splunk or Google SecOps instance, and Elastic sign-in methods other than the session cookie.
+Not yet tested: the Docker image, TLS serving, the Sentinel device-code sign-in against Microsoft, any real Sentinel, Splunk, Google SecOps or Wazuh instance, and Elastic sign-in methods other than the session cookie.
 
 `legacy/` holds the two earlier single-platform harnesses (Sentinel, Elastic) that the connectors were ported from.
 
