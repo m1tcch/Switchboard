@@ -14,7 +14,7 @@
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/python-3.11%2B-3776ab.svg" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/agent%20access-MCP%20%2B%20web%20API-7057ff.svg" alt="Agent access: MCP and web API">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.2-c9a45a.svg" alt="Version 0.4.2"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.0-c9a45a.svg" alt="Version 0.5.0"></a>
   <img src="https://img.shields.io/badge/status-alpha-orange.svg" alt="Status: alpha">
   <a href="https://github.com/m1tcch/Switchboard/stargazers"><img src="https://img.shields.io/github/stars/m1tcch/Switchboard?style=social" alt="GitHub stars"></a>
 </p>
@@ -115,7 +115,7 @@ curl -s http://127.0.0.1:8765/api/v1/status -H "Authorization: Bearer $SWITCHBOA
 | **Agent access** | MCP (streamable HTTP) at `/mcp` and a JSON web API at `/api/v1`, with 12 tools: `status`, `query`, `submit_batch`, `get_query`, `list_queries`, `describe`, `lookup`, `create_group`, `list_groups`, `move_query`, `check_evidence`, `add_note`. One agent key per case. `status` returns hunting examples for every connection, so the agent starts with queries that pass the guards |
 | **Sign-in methods** | API key or token, basic, session cookie, OAuth device code (sign in as yourself), OAuth client credentials. The method can differ per connection, because the access you're given won't always be the same |
 | **Connection setup** | A form per platform: pick the platform and sign-in method and fill in labelled fields (URL, mode, TLS, timeouts). Query limits and caller headers are form fields too; raw JSON stays available under "Advanced" |
-| **Read-only guard** | Per-platform allow-list of HTTP routes and methods, checked before any credential is attached. Query-language guards: KQL control commands and plugins, Elastic write APIs, scripts and ES\|QL commands, SPL limited to a list of read-only commands (so `collect`, `outputlookup`, `sendemail`, `rest`, `map`, `from` and unknown app commands are refused), checked again after Splunk's parser expands macros. Google SecOps: GET-only UDM search and rule listing. Wazuh: GET-only server API routes, and PPL without `ml`, `ad`, `kmeans`, joins, lookups or subqueries |
+| **Read-only guard** | Per-platform allow-list of HTTP routes and methods, checked before any credential is attached. Query-language guards: KQL control commands and plugins, Elastic write APIs, scripts and ES\|QL commands, SPL limited to a list of read-only commands (so `collect`, `outputlookup`, `sendemail`, `rest`, `map`, `from` and unknown app commands are refused), checked again after Splunk's parser expands macros. Google SecOps: GET-only UDM search and rule listing. Wazuh: GET-only server API routes, and PPL without `ml`, `ad`, `kmeans`, joins, lookups or subqueries. CrowdStrike: NG-SIEM search jobs (never live) and entity reads only. SentinelOne: PowerQuery without `savelookup`, and GET-only console reads (no passphrases, API token details or file fetches). Velociraptor: VQL limited to read plugins and pure functions (no `collect_client`, `hunt`, `execve`, `Artifact.*`, writes or network calls), and GET-only GUI reads |
 | **Query controls** | Agent-set time ranges (ISO 8601 or `-24h`/`-7d`), a default range and a maximum span, concurrency and rate limits per connection, costly-query detection (for example Sentinel Basic/Auxiliary tables). Each can be set globally, per case or per connection |
 | **Approvals** | Manual, batch or auto per case, overridable per connection. One inbox at `/approvals` for every open case, with a count in the top bar. Approve or reject single queries, whole batches or everything in a case, with notes |
 | **Reruns** | A failed query can be rerun as-is from its page or in bulk from the history, when the error wasn't the query's fault: timeouts, network errors, a busy platform, a restart, or an expired sign-in once you've signed in again. Query errors such as bad syntax go back to the agent |
@@ -134,11 +134,11 @@ curl -s http://127.0.0.1:8765/api/v1/status -H "Authorization: Bearer $SWITCHBOA
 | Elastic / Kibana | ✅ built | API key, basic, session cookie (Kibana `sid`), cookie sign-in confirmed on a real instance. Query DSL, ES\|QL, EQL (including sequences) and counts |
 | Microsoft Sentinel / Log Analytics / Defender XDR | ✅ built | OAuth device code, OAuth client credentials |
 | Splunk | ✅ built | token, basic (session key), Splunk Web session cookie |
-| CrowdStrike Falcon | 🛠 next | OAuth client, browser login |
-| SentinelOne | 🛠 next | API token, browser login |
+| CrowdStrike Falcon | ✅ built | OAuth API client (all clouds incl. GovCloud). NG-SIEM CQL search jobs (Event Search and the NG-SIEM views), plus alert, host and case lookups |
+| SentinelOne | ✅ built | API token, console login. PowerQuery through the Long Running Query API (Deep Visibility retires 2027-02-15), plus threat, agent, alert and activity lookups |
 | Wazuh | ✅ built | indexer basic, Wazuh dashboard login or session cookie; server API user for agent inventory, SCA, FIM, rules and MITRE lookups. Query DSL, PPL and counts over `wazuh-alerts-*` |
 | Google SecOps | ✅ built | service account key, your own gcloud sign-in (refreshes itself), pasted access token. Chronicle API or the legacy Backstory API |
-| Velociraptor | 📋 planned | client certificate |
+| Velociraptor | ✅ built | API client config (gRPC, mTLS) for server-side VQL over collected data; GUI basic or SSO cookie for client, flow, hunt and result lookups. No collections |
 
 > ⚠️ Elastic with a session cookie has been used against a real instance. Everything else is tested against simulated APIs built from vendor documentation, so expect fixes on first contact.
 
@@ -167,8 +167,7 @@ Time policy defaults: a 24 h range when the agent sets none, 30 days maximum, 2 
 
 ## Roadmap
 
-- **Next:** CrowdStrike and SentinelOne connectors, and a browser login helper for sites where you sign in as a regular user (SSO, MFA).
-- **Then:** Velociraptor.
+- **Next:** a browser login helper for sites where you sign in as a regular user (SSO, MFA).
 - **Later:**
   - named analyst accounts and SSO for Switchboard itself;
   - per-case isolation on a shared server;
@@ -179,13 +178,13 @@ The full design is in [docs/superpowers/specs/2026-12-31-switchboard-design.md](
 
 ## Project status
 
-Alpha, version 0.4.2. What changed in each version is in [CHANGELOG.md](CHANGELOG.md); the version also shows in the admin UI header. 370+ tests, and a local smoke test of the whole flow:
+Alpha, version 0.5.0. What changed in each version is in [CHANGELOG.md](CHANGELOG.md); the version also shows in the admin UI header. 420+ tests, and a local smoke test of the whole flow:
 
 - the UI, a credential check against an unreachable host, an agent key used over both MCP and the web API;
 - approve, run and audit, plus a refused write attempt;
 - the dashboards.
 
-Not yet tested: the Docker image, TLS serving, the Sentinel device-code sign-in against Microsoft, any real Sentinel, Splunk, Google SecOps or Wazuh instance, and Elastic sign-in methods other than the session cookie.
+Not yet tested: the Docker image, TLS serving, the Sentinel device-code sign-in against Microsoft, any real Sentinel, Splunk, Google SecOps, Wazuh, CrowdStrike, SentinelOne or Velociraptor instance, and Elastic sign-in methods other than the session cookie.
 
 `legacy/` holds the two earlier single-platform harnesses (Sentinel, Elastic) that the connectors were ported from.
 
