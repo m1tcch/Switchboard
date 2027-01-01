@@ -108,11 +108,21 @@ curl -s http://127.0.0.1:8765/api/v1 -H "Authorization: Bearer $SWITCHBOARD_AGEN
 curl -s http://127.0.0.1:8765/api/v1/status -H "Authorization: Bearer $SWITCHBOARD_AGENT_KEY" -d '{}'
 ```
 
+**Real spend instead of estimates.** Claude Code can send its own token and cost counts to Switchboard, which then shows them next to the estimate on the dashboard:
+
+```sh
+export CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_METRICS_EXPORTER=otlp OTEL_EXPORTER_OTLP_PROTOCOL=http/json
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:8765
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer $SWITCHBOARD_AGENT_KEY"
+```
+
+Other agents can call `report_usage` with the token counts from their API responses.
+
 ## Features
 
 | Area | What you get |
 |---|---|
-| **Agent access** | MCP (streamable HTTP) at `/mcp` and a JSON web API at `/api/v1`, with 12 tools: `status`, `query`, `submit_batch`, `get_query`, `list_queries`, `describe`, `lookup`, `create_group`, `list_groups`, `move_query`, `check_evidence`, `add_note`. One agent key per case. `status` returns hunting examples for every connection, so the agent starts with queries that pass the guards. Large results arrive in pages (500 rows by default, set per case or connection): the agent follows `next_offset`, picks `columns`, or asks for everything with `limit=0`, so nothing is withheld |
+| **Agent access** | MCP (streamable HTTP) at `/mcp` and a JSON web API at `/api/v1`, with 13 tools: `status`, `query`, `submit_batch`, `get_query`, `list_queries`, `describe`, `lookup`, `create_group`, `list_groups`, `move_query`, `check_evidence`, `add_note`, `report_usage`. One agent key per case. `status` returns hunting examples for every connection, so the agent starts with queries that pass the guards. Large results arrive in pages (500 rows by default, set per case or connection): the agent follows `next_offset`, picks `columns`, or asks for everything with `limit=0`, so nothing is withheld |
 | **Sign-in methods** | API key or token, basic, session cookie, OAuth device code (sign in as yourself), OAuth client credentials. The method can differ per connection, because the access you're given won't always be the same |
 | **Connection setup** | A form per platform: pick the platform and sign-in method and fill in labelled fields (URL, mode, TLS, timeouts). Query limits and caller headers are form fields too; raw JSON stays available under "Advanced" |
 | **Read-only guard** | Per-platform allow-list of HTTP routes and methods, checked before any credential is attached. Query-language guards: KQL control commands and plugins, Elastic write APIs, scripts and ES\|QL commands, SPL limited to a list of read-only commands (so `collect`, `outputlookup`, `sendemail`, `rest`, `map`, `from` and unknown app commands are refused), checked again after Splunk's parser expands macros. Google SecOps: GET-only UDM search and rule listing. Wazuh: GET-only server API routes, and PPL without `ml`, `ad`, `kmeans`, joins, lookups or subqueries. CrowdStrike: NG-SIEM search jobs (never live) and entity reads only. SentinelOne: PowerQuery without `savelookup`, and GET-only console reads (no passphrases, API token details or file fetches). Velociraptor: VQL limited to read plugins and pure functions (no `collect_client`, `hunt`, `execve`, `Artifact.*`, writes or network calls), and GET-only GUI reads |
