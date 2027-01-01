@@ -139,7 +139,7 @@ def test_context_reread_estimate_resets_between_sessions(parts, monkeypatch):
             c.execute("UPDATE usage SET ts=? WHERE id=(SELECT MAX(id) FROM usage)", (ts,))
     t = metrics.summary(parts.db, case_id="C1")["tokens"]
     assert t["reread_total"] == 100_100
-    assert t["context_cost_usd"] == pytest.approx(100_100 * 0.4 / 1_000_000)  # cache reads at 10% of input
+    assert t["context_cost_usd"] == pytest.approx(100_100 * 0.2 / 1_000_000)  # Opus 5.5 cache reads: $0.20/M
 
 
 def test_time_buckets_fill_gaps_and_go_daily_for_long_ranges(parts, monkeypatch):

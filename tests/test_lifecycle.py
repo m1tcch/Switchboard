@@ -76,3 +76,8 @@ def test_case_settings_set_an_expiry(client, state):
                                                 "expires_at": "2027-02-01"})
     assert r.status_code == 303 and state.repo.get_case("C1")["expires_at"] == "2027-02-01T23:59:59Z"
     assert "2027-02-01" in client.get("/cases/C1").text
+
+
+def test_closed_case_connections_leave_needs_attention(client, state):
+    state.repo.close_case("C1", "admin")
+    assert "needs sign-in" not in client.get("/").text
