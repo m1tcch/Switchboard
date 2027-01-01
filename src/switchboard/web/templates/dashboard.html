@@ -84,11 +84,11 @@ Switchboard can't see the agent's own reasoning, other tools, or the user's mess
 {% else %}<tr><td colspan="10">No cases yet. <a href="/cases">Create one</a>.</td></tr>{% endfor %}</tbody></table>
 
 <h2>Recent queries</h2>
-<table><thead><tr><th>Query</th><th>Case</th><th>Connection</th><th>Status</th><th>Purpose</th><th>Rows</th><th>ms</th><th>Created</th></tr></thead>
-<tbody>{% for q in recent %}<tr><td><a href="/cases/{{ q.case_id }}/queries/{{ q.id }}">{{ q.id }}</a></td><td>{{ q.case_id }}</td><td>{{ q.connection or '' }}</td>
+<table><thead><tr><th>Query</th><th>Case</th><th>Connection</th><th>Agent</th><th>Status</th><th>Purpose</th><th>Rows</th><th>ms</th><th>Created</th></tr></thead>
+<tbody>{% for q in recent %}<tr><td><a href="/cases/{{ q.case_id }}/queries/{{ q.id }}">{{ q.id }}</a></td><td>{{ q.case_id }}</td><td>{{ q.connection or '' }}</td><td>{{ q.agent or '' }}</td>
 <td><span class="status s-{{ q.status }}">{{ q.status }}</span></td><td>{{ q.purpose }}</td><td>{{ q.row_count if q.row_count is not none else '' }}</td>
 <td>{{ q.duration_ms if q.duration_ms is not none else '' }}</td><td>{{ q.created_at|when }}</td></tr>
-{% else %}<tr><td colspan="8">No queries yet.</td></tr>{% endfor %}</tbody></table>
+{% else %}<tr><td colspan="9">No queries yet.</td></tr>{% endfor %}</tbody></table>
 
 <details data-keep="table"><summary>Table view of the charts</summary>
 <table><thead><tr><th>Case</th><th>Connection</th><th>Platform</th><th>Queries</th><th>Succeeded</th><th>Failed</th><th>Refused</th><th>Rows</th><th>Bytes</th></tr></thead>

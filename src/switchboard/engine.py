@@ -342,7 +342,8 @@ class Engine:
 
     def pending(self, case_id: str) -> list[dict]:
         return [dict(r) for r in self.db.conn.execute(
-            "SELECT q.*, cn.name AS connection FROM query q LEFT JOIN connection cn ON cn.id=q.connection_id "
+            "SELECT q.*, cn.name AS connection, ak.label AS agent FROM query q "
+            "LEFT JOIN connection cn ON cn.id=q.connection_id LEFT JOIN agent_key ak ON ak.id=q.agent_key_id "
             "WHERE q.case_id=? AND q.status='pending_approval' ORDER BY q.batch_id, q.id", (case_id,))]
 
     # ------------------------------------------------------------------ execution

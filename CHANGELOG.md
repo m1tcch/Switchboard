@@ -2,6 +2,13 @@
 
 Versions follow `0.MINOR.PATCH` while Switchboard is in alpha: a new minor version for new features (a platform, a tool, a page), a patch version for fixes and small additions. The version lives in `src/switchboard/__init__.py`; the README badge and this file must match it (a test checks).
 
+## [0.4.2] - 2027-01-01
+
+- Query lists (dashboard, case history, approvals, query page) show which agent key ran each query.
+- Cumulative cost chart: quiet hours stay flat instead of being skipped, a single point no longer sits on the axis labels, the end value isn't printed twice, and spend under $0.10 shows to four decimals instead of $0.00.
+- Wazuh: platform errors say "Wazuh indexer" instead of "Elastic", and dashboard mode pointed at the indexer port (9200) is refused with a hint to pick indexer mode.
+- The dashboard's number strip no longer shows a grey block when its last row isn't full.
+
 ## [0.4.1] - 2027-01-01
 
 - Version number shown in the admin UI header, recorded in the audit log when the server starts, and tracked in this changelog and the README.

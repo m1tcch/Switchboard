@@ -14,7 +14,7 @@
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/python-3.11%2B-3776ab.svg" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/agent%20access-MCP%20%2B%20web%20API-7057ff.svg" alt="Agent access: MCP and web API">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.1-c9a45a.svg" alt="Version 0.4.1"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.2-c9a45a.svg" alt="Version 0.4.2"></a>
   <img src="https://img.shields.io/badge/status-alpha-orange.svg" alt="Status: alpha">
   <a href="https://github.com/m1tcch/Switchboard/stargazers"><img src="https://img.shields.io/github/stars/m1tcch/Switchboard?style=social" alt="GitHub stars"></a>
 </p>
@@ -179,7 +179,7 @@ The full design is in [docs/superpowers/specs/2026-12-31-switchboard-design.md](
 
 ## Project status
 
-Alpha, version 0.4.1. What changed in each version is in [CHANGELOG.md](CHANGELOG.md); the version also shows in the admin UI header. 370+ tests, and a local smoke test of the whole flow:
+Alpha, version 0.4.2. What changed in each version is in [CHANGELOG.md](CHANGELOG.md); the version also shows in the admin UI header. 370+ tests, and a local smoke test of the whole flow:
 
 - the UI, a credential check against an unreachable host, an agent key used over both MCP and the web API;
 - approve, run and audit, plus a refused write attempt;

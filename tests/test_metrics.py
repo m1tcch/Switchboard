@@ -1,4 +1,5 @@
 import pytest
+import re
 
 from fakes import register_stub
 from switchboard import metrics
@@ -219,3 +220,22 @@ def test_price_keys_match_whatever_their_case():
     assert metrics.price_for(prices, "glm-4.5")[0] == "GLM-4.5"
     assert metrics.price_for(prices, "z-ai/GLM-4.5-air")[0] == "GLM-4.5"
     assert metrics.price_for(prices, "glm-4.50") is None
+
+
+def test_cumulative_cost_keeps_empty_hours_flat(parts):
+    parts.repo.create_case("C9", "t", "auto", "admin")
+    for ts in ("2026-12-31T02:10:00Z", "2026-12-31T05:20:00Z"):
+        metrics.record_usage(parts.db, "C9", None, "query", 1000, model="claude-opus-5-5", out_tokens=10)
+        with parts.db.tx() as c:
+            c.execute("UPDATE usage SET ts=? WHERE id=(SELECT MAX(id) FROM usage)", (ts,))
+    cum = metrics.summary(parts.db, case_id="C9")["tokens"]["cumulative"]
+    assert [b["bucket"] for b in cum] == ["2026-12-31T02", "2026-12-31T03", "2026-12-31T04", "2026-12-31T05"]
+    assert cum[1]["total_usd"] == cum[0]["total_usd"] == cum[2]["total_usd"] < cum[3]["total_usd"]
+
+
+def test_cost_line_single_small_point_is_readable():
+    svg = charts.line([("2027-01-01T02", 0.004)], "Cumulative cost", money=True)
+    assert svg.count(">$0.0040<") == 1  # the max label once, not also stacked on the point's own label
+    assert svg.count(">$0.00<") == 1  # the zero axis label only
+    cx = float(re.search(r'<circle cx="([\d.]+)" cy="[\d.]+" r="3"', svg).group(1))
+    assert cx > 200  # drawn at the latest end, clear of the axis labels on the left
