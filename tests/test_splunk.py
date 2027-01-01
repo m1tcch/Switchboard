@@ -4,6 +4,8 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
+from fakes import platform_fields
+
 from switchboard import engine as engine_mod
 from switchboard.connectors import splunk
 from switchboard.connectors.splunk import SplunkConnector
@@ -189,7 +191,7 @@ def test_query_runs_job_and_pages_results(parts):
     out = eng.submit(agent, "spl", "index=main EventCode=4624 | stats count by user", "logons",
                      "2026-12-29T00:00:00Z", "2026-12-30T00:00:00Z")
     assert out["status"] == "succeeded", out
-    assert out["columns"] == ["_time", "user", "count"]
+    assert platform_fields(out["columns"]) == ["_time", "user", "count"]
     assert [r["user"] for r in out["rows"]] == ["alice", "bob", "carol"]
     job = fake.created[0]
     assert job["search"] == "search index=main EventCode=4624 | stats count by user"

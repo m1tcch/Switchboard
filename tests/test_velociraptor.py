@@ -5,6 +5,8 @@ import grpc
 import httpx
 import pytest
 
+from fakes import platform_fields
+
 from switchboard.connectors import velociraptor as vr
 from switchboard.connectors.velociraptor import VelociraptorConnector
 from switchboard.engine import Engine
@@ -129,7 +131,7 @@ def test_vql_query_runs_server_side_and_is_audited(parts, server):
     out = eng.submit(agent, "vr", "SELECT client_id, os_info.hostname AS hostname FROM clients()", "which clients",
                      "2026-12-31T00:00:00Z", "2026-12-31T06:00:00Z")
     assert out["status"] == "succeeded", out
-    assert out["rows"] == [{"client_id": "C.1", "hostname": "dc01"}]
+    assert platform_fields(out["rows"]) == [{"client_id": "C.1", "hostname": "dc01"}]
     vql, env = server.seen[0]
     assert env == {"StartTime": "2026-12-31T00:00:00Z", "EndTime": "2026-12-31T06:00:00Z"}
     recs = [r for r in parts.auditor.for_case("CASE1").read_all() if r["action"] == "grpc.request"]
