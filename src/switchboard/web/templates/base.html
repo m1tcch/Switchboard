@@ -13,11 +13,13 @@
 <header class="top">
   <a class="brand" href="/"><img src="/static/favicon-32.png" alt="" width="20" height="20">Switchboard</a>
   {% if csrf %}
-  <nav>
-    <a href="/">Dashboard</a>
-    <a href="/approvals"{% if waiting_total %} class="attention"{% endif %}>Approvals{% if waiting_total %} <span class="badge">{{ waiting_total }}</span>{% endif %}</a>
-    <a href="/cases">Cases</a>
-    <a href="/settings">Settings</a>
+  {% set here = request.url.path %}
+  <nav aria-label="Main">
+    <a href="/"{% if here == '/' %} aria-current="page"{% endif %}>Dashboard</a>
+    <a href="/approvals" class="{{ 'attention' if waiting_total }}"{% if here == '/approvals' %} aria-current="page"{% endif %}>
+      <span class="lamp-dot" aria-hidden="true"></span>Approvals{% if waiting_total %} <span class="badge">{{ waiting_total }}<span class="sr"> waiting</span></span>{% endif %}</a>
+    <a href="/cases"{% if here.startswith('/cases') %} aria-current="page"{% endif %}>Cases</a>
+    <a href="/settings"{% if here == '/settings' %} aria-current="page"{% endif %}>Settings</a>
     <form method="post" action="/logout" class="inline">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <button class="link">Log out</button>

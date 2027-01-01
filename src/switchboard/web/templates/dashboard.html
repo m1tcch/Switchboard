@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Dashboard{% endblock %}
 {% block body %}
-<h1>Dashboard</h1>
+<div class="page-head">
+<h1>Dashboard{% if f.case_id %} <small>{{ f.case_id }}</small>{% endif %}</h1>
 <form method="get" action="/" class="filters">
   <label>Case <select name="case" onchange="this.form.submit()"><option value="">all cases</option>
     {% for c in cases %}<option {% if c.id == f.case_id %}selected{% endif %}>{{ c.id }}</option>{% endfor %}</select></label>
@@ -9,14 +10,23 @@
   <label>Group <input name="group" value="{{ f.group_id or '' }}" size="7" placeholder="G-0001"></label>
   <label>From <input name="since" value="{{ f.since or '' }}" size="20" placeholder="2026-12-01T00:00:00Z"></label>
   <label>To <input name="until" value="{{ f.until or '' }}" size="20"></label>
-  <button>Apply</button>
+  <button class="secondary">Apply</button>
 </form>
+</div>
 <p class="filters">Range:
-  {% for r in ranges %}<a href="?range={{ r }}{% if f.case_id %}&case={{ f.case_id|urlencode }}{% endif %}"{% if r == range %} aria-current="true"{% endif %}>{{ r }}</a> · {% endfor %}
+  {% for r in ranges %}<a href="?range={{ r }}{% if f.case_id %}&case={{ f.case_id|urlencode }}{% endif %}"{% if r == range %} aria-current="true"{% endif %}>{{ r }}</a>{% endfor %}
   <a href="/{% if f.case_id %}?case={{ f.case_id|urlencode }}{% endif %}"{% if not range and not f.since %} aria-current="true"{% endif %}>all</a>
   <label class="auto"><input type="checkbox" id="auto" checked> Auto-update every 10 s</label>
   <span id="updated" class="meta"></span></p>
 <div id="live">
+<section class="boards" aria-label="Switchboard">
+{% for b in boards %}
+<div class="board-wrap"><header><h2><a href="/cases/{{ b.case.id }}">{{ b.case.id }}</a> <small>{{ b.case.title }}</small></h2>
+  <span class="meta">{{ b.lines|selectattr('live')|list|length }} of {{ b.lines|length }} lines carrying traffic, {{ b.case.approval_mode }} approval</span></header>
+  {{ b.svg|safe }}</div>
+{% else %}<p class="meta">No open cases yet. <a href="/cases">Create a case</a>, add a connection and an agent key, and it appears here.</p>{% endfor %}
+{% if boards_more %}<p class="meta">{{ boards_more }} more open case{{ 's' if boards_more != 1 }}: pick one in the Case filter.</p>{% endif %}
+</section>
 {% set st = s.by_status %}{% set total = st.values()|sum %}{% set t = s.tokens %}
 {% set done = st.get('succeeded', 0) + st.get('failed', 0) %}
 <div class="cards">
@@ -24,7 +34,7 @@
   <div class="card"><div class="n">{{ '%.0f'|format(100 * st.get('succeeded', 0) / done) if done else '—' }}%</div><div class="l">success rate <small>(of queries that ran)</small></div></div>
   <div class="card"><div class="n">{{ st.get('failed', 0) }}</div><div class="l">failed{% if rerunnable_total %} · {{ rerunnable_total }} rerunnable{% endif %}</div></div>
   <div class="card"><div class="n">{{ st.get('refused', 0) }}</div><div class="l">refused by Switchboard</div></div>
-  <div class="card"><a href="/approvals"><div class="n">{{ pending }}</div><div class="l">waiting for approval</div></a></div>
+  <div class="card{{ ' warn' if pending }}"><a href="/approvals"><div class="n">{{ pending }}</div><div class="l">waiting for approval</div></a></div>
   <div class="card"><div class="n">{{ active_cases }}</div><div class="l">open cases</div></div>
   <div class="card"><div class="n">{{ '{:,}'.format(s.by_platform|sum(attribute='rows')) }}</div><div class="l">rows · {{ '%.1f'|format((s.by_platform|sum(attribute='bytes')) / 1048576) }} MB</div></div>
   <div class="card"><div class="n">{{ '{:,}'.format(s.duration_ms.p50) if s.duration_ms.p50 is not none else '—' }} ms</div><div class="l">median query time · p95 {{ '{:,}'.format(s.duration_ms.p95) if s.duration_ms.p95 is not none else '—' }} ms</div></div>
@@ -37,9 +47,9 @@
 <ul>
   {% if pending %}<li><a href="/approvals">{{ pending }} quer{{ 'y' if pending == 1 else 'ies' }} waiting for approval</a></li>{% endif %}
   {% for c in reauth %}<li><a href="/cases/{{ c.case_id }}">{{ c.case_id }} / {{ c.name }}</a> ({{ c.platform }}) needs sign-in: {{ c.status_detail or c.status }}</li>{% endfor %}
-  {% for q in rerunnable %}<li><a href="/cases/{{ q.case_id }}/queries/{{ q.id }}">{{ q.case_id }} {{ q.id }}</a> failed and can be rerun: <span class="meta">{{ q.error|truncate(90) }}</span></li>{% endfor %}
-  {% if proposed %}<li>{{ proposed }} finding{{ 's' if proposed != 1 }} proposed by agents, waiting for review</li>{% endif %}
-  {% if not (pending or reauth or rerunnable or proposed) %}<li class="meta">Nothing needs you right now.</li>{% endif %}
+  {% for q in rerunnable[:5] %}<li><a href="/cases/{{ q.case_id }}/queries/{{ q.id }}">{{ q.case_id }} {{ q.id }}</a> failed and can be rerun: <span class="meta">{{ q.error|truncate(90) }}</span></li>{% endfor %}
+  {% if rerunnable_total > 5 %}<li>{{ rerunnable_total - 5 }} more failed queries can be rerun: open a case's query history and filter by failed</li>{% endif %}
+  {% if not (pending or reauth or rerunnable) %}<li class="meta">Nothing needs you right now.</li>{% endif %}
 </ul>
 </section>
 
@@ -70,14 +80,14 @@ Switchboard can't see the agent's own reasoning, other tools, or the user's mess
 <tbody>{% for o in overview %}<tr><td><a href="/cases/{{ o.case.id }}">{{ o.case.id }}</a> <small>{{ o.case.title }}</small></td>
 <td>{{ o.case.status }}</td><td>{{ o.case.approval_mode }}</td><td>{{ o.queries }}</td><td>{{ o.succeeded }}</td><td>{{ o.failed }}</td><td>{{ o.refused }}</td>
 <td>{% if o.pending %}<a href="/cases/{{ o.case.id }}/approvals">{{ o.pending }}</a>{% else %}0{% endif %}</td>
-<td>{{ o.connections }}{% if o.reauth %} <span class="error">({{ o.reauth }} need sign-in)</span>{% endif %}</td><td>{{ o.last or '—' }}</td></tr>
+<td>{{ o.connections }}{% if o.reauth %} <span class="error">({{ o.reauth }} need sign-in)</span>{% endif %}</td><td>{{ o.last|when }}</td></tr>
 {% else %}<tr><td colspan="10">No cases yet. <a href="/cases">Create one</a>.</td></tr>{% endfor %}</tbody></table>
 
 <h2>Recent queries</h2>
 <table><thead><tr><th>Query</th><th>Case</th><th>Connection</th><th>Status</th><th>Purpose</th><th>Rows</th><th>ms</th><th>Created</th></tr></thead>
 <tbody>{% for q in recent %}<tr><td><a href="/cases/{{ q.case_id }}/queries/{{ q.id }}">{{ q.id }}</a></td><td>{{ q.case_id }}</td><td>{{ q.connection or '' }}</td>
 <td><span class="status s-{{ q.status }}">{{ q.status }}</span></td><td>{{ q.purpose }}</td><td>{{ q.row_count if q.row_count is not none else '' }}</td>
-<td>{{ q.duration_ms if q.duration_ms is not none else '' }}</td><td>{{ q.created_at }}</td></tr>
+<td>{{ q.duration_ms if q.duration_ms is not none else '' }}</td><td>{{ q.created_at|when }}</td></tr>
 {% else %}<tr><td colspan="8">No queries yet.</td></tr>{% endfor %}</tbody></table>
 
 <details data-keep="table"><summary>Table view of the charts</summary>

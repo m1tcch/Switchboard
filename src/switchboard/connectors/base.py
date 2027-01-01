@@ -55,6 +55,7 @@ class Connector:
     routes: tuple[Route, ...] = ()
     tools: dict[str, str] = {}
     languages: str = ""  # one line for the agent: what `query` accepts
+    examples: tuple[dict, ...] = ()  # hunting starters shown in status: {purpose, query, options?}
     # setup form: {name, label, type: text|number|bool|select, options: [(value, label)], default, placeholder, help}
     config_fields: tuple[dict, ...] = ()
 

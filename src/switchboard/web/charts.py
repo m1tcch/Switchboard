@@ -1,4 +1,4 @@
-"""Small server-rendered SVG charts (no JavaScript). Light surface; status colours from the reference palette.
+"""Small server-rendered SVG charts (no JavaScript). Dark board surface; status colours from the reference palette.
 
 Each mark carries a <title> (native hover tooltip) and values are drawn as text, so nothing depends on colour.
 """
@@ -8,11 +8,11 @@ from __future__ import annotations
 import math
 from html import escape
 
-INK, INK2, GRID, AXIS, SERIES = "#191919", "#666666", "#e7e7e7", "#c2c2c2", "#257de0"
+INK, INK2, GRID, AXIS, SERIES = "#ece6d8", "#9aa5b1", "#2f3b49", "#475566", "#338ced"  # dark board surface
 STATUS_COLORS = {"succeeded": "#0aac23", "failed": "#dc3c3d", "refused": "#f18a59",
                  "pending_approval": "#fbb315", "queued": "#fbb315", "running": "#fbb315", "checking": "#fbb315",
-                 "cancelled": "#9c9c9c"}
-FONT = 'font-family="system-ui, sans-serif" font-size="12"'
+                 "cancelled": "#7d8794"}
+FONT = 'font-family="inherit" font-size="12"'
 
 
 def _empty(title: str) -> str:
@@ -157,4 +157,90 @@ def line(points: list[tuple[str, float]], title: str, money: bool = False) -> st
             out.append(f'<text x="{x:.1f}" y="{base + 16}" text-anchor="{anchor}" {FONT} fill="{INK2}">{escape(short)}</text>')
     out.append(f'<text x="{xy[-1][0]:.1f}" y="{max(xy[-1][1] - 8, 10):.1f}" text-anchor="end" {FONT} fill="{INK}">'
                f'{fmt(points[-1][1])}</text></svg>')
+    return "".join(out)
+
+
+LAMP = {"ok": "#0aac23", "needs sign-in": "#fbb315"}  # reference status palette; anything else reads as a fault
+FAULT = "#dc3c3d"
+PANEL, PLATE, BRASS, CORD = "#212c39", "#2b3848", "#c9a45a", "#56657a"
+
+
+def switchboard(board: dict) -> str:
+    """One case as a patch panel: agent keys on the left, the case plate, a jack and lamp per connection.
+
+    Cords carrying traffic get class "cord live" (animated in CSS, still under reduced motion); a connection that
+    needs sign-in hangs unplugged with an amber lamp. Every state is also written as text beside its lamp.
+    """
+    case, agents, lines = board["case"], board["agents"], board["lines"]
+    row, top, W = 48, 22, 960
+    n = max(len(agents), len(lines), 2)
+    H = top * 2 + n * row
+    mid = H / 2
+    title = f"Switchboard for {case['id']}: {len(agents)} agent key(s), {len(lines)} connection(s)"
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" role="img" class="board" viewBox="0 0 {W} {H}" width="100%">'
+           f'<title>{escape(title)}</title>']
+
+    def ys(k: int) -> list[float]:
+        step = (H - 2 * top) / max(k, 1)
+        return [top + step * (i + 0.5) for i in range(k)]
+
+    plate_h = max(86, min(H - 20, 30 + 16 * max(len(agents), len(lines))))
+    px0, px1, py0 = 388, 572, mid - plate_h / 2
+
+    def edge(k: int) -> list[float]:  # jacks on the plate edge, spread over its middle
+        span = plate_h - 40
+        return [mid] if k == 1 else [py0 + 20 + span * i / max(k - 1, 1) for i in range(k)]
+
+    # agents and their cords into the plate
+    for (a, y), ey in zip(zip(agents, ys(len(agents))), edge(len(agents))):
+        out.append(f'<path class="cord" d="M236 {y:.1f} C 312 {y:.1f}, 312 {ey:.1f}, {px0} {ey:.1f}" '
+                   f'stroke="{CORD}" stroke-width="3" fill="none"/>')
+        out.append(f'<g class="agent"><title>{escape(a["label"])}{" · " + escape(a["model"]) if a.get("model") else ""}'
+                   f'</title><rect x="16" y="{y - 18:.1f}" width="220" height="36" rx="6" fill="{PLATE}" '
+                   f'stroke="{CORD}"/><circle cx="236" cy="{y:.1f}" r="4" fill="{BRASS}"/>'
+                   f'<text x="30" y="{y - 2:.1f}" {FONT} font-size="13" fill="{INK}">{escape(_short(a["label"], 26))}'
+                   f'</text><text x="30" y="{y + 12:.1f}" {FONT} font-size="11" fill="{INK2}">'
+                   f'{escape(_short(a.get("model") or "model not reported", 30))}</text></g>')
+    if not agents:
+        out.append(f'<text x="16" y="{mid + 4:.1f}" {FONT} fill="{INK2}">No agent keys: create one to plug an agent in'
+                   f'</text>')
+
+    # the case plate
+    out.append(f'<rect x="{px0}" y="{py0:.1f}" width="{px1 - px0}" height="{plate_h:.1f}" rx="10" fill="{PLATE}" '
+               f'stroke="{BRASS}" stroke-width="1.5"/>'
+               f'<text x="{(px0 + px1) / 2}" y="{mid - 4:.1f}" text-anchor="middle" {FONT} font-size="16" '
+               f'font-weight="600" fill="{INK}">{escape(_short(case["id"], 20))}</text>'
+               f'<text x="{(px0 + px1) / 2}" y="{mid + 14:.1f}" text-anchor="middle" {FONT} font-size="11" '
+               f'fill="{INK2}">{escape(_short(case.get("title") or "", 26))}</text>')
+    for ey in edge(len(agents)):
+        out.append(f'<circle cx="{px0}" cy="{ey:.1f}" r="4" fill="{BRASS}"/>')
+
+    # connections: cord from the plate to a jack, lamp, labels
+    for (ln, y), ey in zip(zip(lines, ys(len(lines))), edge(len(lines))):
+        state = ln["state"]
+        lamp = LAMP.get(state, FAULT)
+        if state == "ok":
+            cls = "cord live" if ln.get("live") else "cord"
+            out.append(f'<path class="{cls}" d="M{px1} {ey:.1f} C 640 {ey:.1f}, 640 {y:.1f}, 702 {y:.1f}" '
+                       f'stroke="{BRASS if ln.get("live") else CORD}" stroke-width="3" fill="none"/>')
+        else:  # pulled out: the cord droops short of the jack
+            out.append(f'<path class="cord unplugged" d="M{px1} {ey:.1f} C 626 {ey:.1f}, 650 {y + 26:.1f}, 672 {y + 14:.1f}" '
+                       f'stroke="{CORD}" stroke-width="3" fill="none" stroke-dasharray="2 5"/>'
+                       f'<rect x="670" y="{y + 9:.1f}" width="12" height="8" rx="2" fill="{CORD}"/>')
+        out.append(f'<circle cx="{px1}" cy="{ey:.1f}" r="4" fill="{BRASS}"/>')
+        wait = f' · {ln["pending"]} waiting' if ln.get("pending") else ""
+        tip = f'{ln["name"]} ({ln["platform"]}): {state}{wait}' + (f' — {ln["detail"]}' if ln.get("detail") else "")
+        out.append(f'<a href="{escape(ln["url"])}"><g class="line"><title>{escape(tip)}</title>'
+                   f'<rect x="690" y="{y - 20:.1f}" width="{W - 700}" height="40" fill="transparent"/>'
+                   f'<circle cx="708" cy="{y:.1f}" r="8" fill="{PANEL}" stroke="{BRASS}" stroke-width="2"/>'
+                   f'<circle cx="708" cy="{y:.1f}" r="3" fill="#0e141b"/>'
+                   f'<circle class="lamp" cx="732" cy="{y:.1f}" r="6" fill="{lamp}"/>'
+                   f'<text x="748" y="{y - 3:.1f}" {FONT} font-size="13" fill="{INK}">{escape(_short(ln["name"], 24))}</text>'
+                   f'<text x="748" y="{y + 12:.1f}" {FONT} font-size="11" fill="{INK2}">{escape(ln["platform"])} · '
+                   f'<tspan fill="{lamp}">{escape(state)}</tspan>{escape(wait)}</text>'
+                   f'<text x="{W - 10}" y="{y + 4:.1f}" text-anchor="end" {FONT} fill="{INK2}">'
+                   f'{ln["queries"]:,} quer{"y" if ln["queries"] == 1 else "ies"}</text></g></a>')
+    if not lines:
+        out.append(f'<text x="690" y="{mid + 4:.1f}" {FONT} fill="{INK2}">No connections yet</text>')
+    out.append("</svg>")
     return "".join(out)

@@ -39,6 +39,9 @@ _RULES: list[tuple[frozenset[str], re.Pattern[str], frozenset[str]]] = [
     (frozenset({"GET", "POST"}), re.compile(rf"^(/{_IDX})?/_count$"),
      frozenset({"ignore_unavailable", "allow_no_indices", "expand_wildcards"})),
     (frozenset({"GET"}), re.compile(rf"^/{_IDX}/_doc/{_DOCID}$"), frozenset({"_source", "routing"})),
+    # EQL search is synchronous here: keep_on_completion / async ids are not allowed (see EQL_BODY_KEYS).
+    (frozenset({"GET", "POST"}), re.compile(rf"^/{_IDX}/_eql/search$"),
+     frozenset({"ignore_unavailable", "allow_no_indices", "expand_wildcards"})),
     # ES|QL has no data-modifying commands.
     (frozenset({"POST"}), re.compile(r"^/_query$"), frozenset({"format", "drop_null_columns"})),
 ]
@@ -51,6 +54,9 @@ SEARCH_BODY_KEYS = frozenset({
 })
 COUNT_BODY_KEYS = frozenset({"query"})
 ESQL_BODY_KEYS = frozenset({"query", "filter", "params", "locale", "columnar"})
+EQL_BODY_KEYS = frozenset({"query", "filter", "size", "fetch_size", "fields", "timestamp_field",
+                           "event_category_field", "tiebreaker_field", "result_position", "runtime_mappings",
+                           "allow_partial_search_results", "allow_partial_sequence_results", "max_samples_per_key"})
 
 # Endpoints used only by the human-driven login flow (never reachable from the agent tools).
 AUTH_ONLY = {
@@ -102,6 +108,8 @@ def _check_body(path: str, body: Any) -> None:
         allowed = COUNT_BODY_KEYS
     elif path == "/_query":
         allowed = ESQL_BODY_KEYS
+    elif path.endswith("/_eql/search"):
+        allowed = EQL_BODY_KEYS
     else:
         return
     extra = set(body) - allowed

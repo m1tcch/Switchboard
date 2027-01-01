@@ -265,13 +265,17 @@ def test_settings_price_table_rows(client, state):
     page = client.get("/settings").text
     assert 'value="claude-opus-5-6"' in page  # built-in prices shown as editable rows
     r = client.post("/settings", data={"csrf": csrf, "pol_max_range_days": "14", "cost_model": "my-model",
-                                       "price_model_0": "my-model", "price_in_0": "1.5", "price_out_0": "6",
-                                       "price_model_1": "", "price_in_1": "9"})
+                                       "price_model_0": "My-Model", "price_in_0": "1.5", "price_out_0": "6",
+                                       "price_cache_0": "0.15", "price_model_1": "", "price_in_1": "9"})
     assert r.status_code == 303, r.text
-    assert state.repo.get_setting("model_prices") == {"my-model": {"input_per_mtok": 1.5, "output_per_mtok": 6.0}}
+    assert state.repo.get_setting("model_prices") == {"my-model": {"input_per_mtok": 1.5, "output_per_mtok": 6.0,
+                                                                   "cache_read_per_mtok": 0.15}}
     assert state.repo.get_setting("policy") == {"max_range_days": 14}
-    r = client.post("/settings", data={"csrf": csrf, "restore_prices": "on", "cost_model": ""})
-    assert r.status_code == 303 and "claude-haiku-5-5" in state.repo.get_setting("model_prices")
+    assert 'name="price_cache_0" value="0.15"' in client.get("/settings").text
+    r = client.post("/settings", data={"csrf": csrf, "restore_prices": "on", "cost_model": "",
+                                       "price_model_0": "my-model", "price_in_0": "1.5"})
+    saved = state.repo.get_setting("model_prices")
+    assert r.status_code == 303 and "claude-haiku-5-5" in saved and "gpt-6.2-sol" in saved and "my-model" in saved
 
 
 def test_key_created_with_model_puts_header_in_snippet(client, state):

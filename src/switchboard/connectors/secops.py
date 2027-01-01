@@ -95,6 +95,14 @@ class SecOpsConnector(Connector):
                  "principal.user.userid = \"alice\"; statistical searches with match:/outcome: return aggregated "
                  "rows. Set the time with time_from/time_to. options.limit: 1-10000 events (default 10000). "
                  "Raw-text searches with no field comparison need the analyst's approval.")
+    examples = (
+        {"purpose": "Logons for a user", "query": 'metadata.event_type = "USER_LOGIN" and target.user.userid = "alice"'},
+        {"purpose": "Processes launched with an encoded command",
+         "query": 'metadata.event_type = "PROCESS_LAUNCH" and target.process.command_line = /-enc/ nocase'},
+        {"purpose": "Connections to an IP", "query": 'metadata.event_type = "NETWORK_CONNECTION" and target.ip = "203.0.113.7"'},
+        {"purpose": "Logon counts per host (statistics)",
+         "query": 'metadata.event_type = "USER_LOGIN"\nmatch:\n  principal.hostname\noutcome:\n  $logons = count(metadata.id)'},
+    )
     config_fields = (
         {"name": "api", "label": "API", "type": "select", "default": "chronicle",
          "options": [("chronicle", "Chronicle API (current)"),

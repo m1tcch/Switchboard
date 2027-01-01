@@ -1,6 +1,6 @@
 <details class="group" open>
   <summary><strong>{{ g.name }}</strong> <small>{{ g.kind }} · {{ g.id }}{% if g.kind == 'hypothesis' %} · {{ g.status }}{% endif %}
-    · {{ g.queries|length }} queries, {{ g.findings|length }} findings</small></summary>
+    · {{ g.queries|length }} queries</small></summary>
   {% if g.description %}<p class="meta">{{ g.description }}</p>{% endif %}
   <details><summary>Edit group</summary>
     <form method="post" action="/cases/{{ case.id }}/groups/{{ g.id }}" class="inline">

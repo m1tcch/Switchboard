@@ -7,5 +7,5 @@
   {% else %}<span class="status s-failed">tampered or unreadable</span> {{ v.problems|join('; ') }}{% endif %}</p>
 <p>Server chain: {% if server_v.ok %}<span class="status s-ok">ok</span> {{ server_v.records }} records{% else %}<span class="status s-failed">tampered or unreadable</span>{% endif %}</p>
 <table><thead><tr><th>#</th><th>Time</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead>
-<tbody>{% for r in records %}<tr><td>{{ r.seq }}</td><td>{{ r.ts }}</td><td>{{ r.actor }}</td><td>{{ r.action }}</td><td class="qtext">{{ r.details|tojson }}</td></tr>{% endfor %}</tbody></table>
+<tbody>{% for r in records %}<tr><td>{{ r.seq }}</td><td>{{ r.ts|when }}</td><td>{{ r.actor }}</td><td>{{ r.action }}</td><td class="qtext">{{ r.details|tojson }}</td></tr>{% endfor %}</tbody></table>
 {% endblock %}

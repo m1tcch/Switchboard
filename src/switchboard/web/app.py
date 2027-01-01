@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import json
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from markupsafe import Markup, escape
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -21,14 +24,25 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
-from .. import connectors
+from .. import connectors, metrics
 from ..cases import APPROVAL_MODES
 from ..util import NotFound, SwitchboardError
-from . import auth
+from . import auth, charts
 
 HERE = Path(__file__).parent
 ACTOR = "admin"
 
+
+
+def when(ts: str | None) -> Markup:
+    """A stored UTC timestamp as '01 Jan 02:05' in a <time> element; the full value is on hover."""
+    if not ts:
+        return Markup("—")
+    try:
+        d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except ValueError:
+        return Markup(escape(ts))
+    return Markup(f'<time datetime="{escape(ts)}" title="{escape(ts)}">{d:%d %b %H:%M} UTC</time>')
 
 class Web:
     def __init__(self, state):
@@ -36,6 +50,7 @@ class Web:
         self.repo = state.repo
         self.sessions = auth.Sessions()
         self.templates = Jinja2Templates(directory=str(HERE / "templates"))
+        self.templates.env.filters["when"] = when
         self.pending: dict[int, dict] = {}  # device-code sign-ins in progress, per connection id
         self.secure = bool(state.settings.tls)
 
@@ -193,6 +208,7 @@ class Web:
         case = self.repo.get_case(cid)
         return self.render(request, "case.html", {
             "case": case, "connections": self.repo.list_connections(cid),
+            "board_svg": charts.switchboard(metrics.switchboard(self.s.db, cid)),
             "pending": len(self.s.engine.pending(cid)), "keys": self.repo.list_agent_keys(cid),
             "policy_fields": self.policy_fields(case["policy"]),
             "setup": {p: connectors.get(p) for p in connectors.platforms()}})
@@ -347,9 +363,7 @@ class Web:
     @staticmethod
     def prices_from(form) -> dict:
         """Price table rows price_model_N / price_in_N / price_out_N (blank model = row removed), or legacy JSON."""
-        from ..metrics import DEFAULT_PRICES
-        if form.get("restore_prices") == "on":
-            return dict(DEFAULT_PRICES)
+        from ..metrics import with_builtin_prices
         if not any(k.startswith("price_model_") for k in form.keys()):
             prices = Web.jfield(form, "model_prices", "Model prices", {})
             if not isinstance(prices, dict) or not all(
@@ -359,11 +373,11 @@ class Web:
         out: dict[str, dict] = {}
         rows = sorted({k.rsplit("_", 1)[1] for k in form.keys() if k.startswith("price_model_")}, key=int)
         for i in rows:
-            model = (form.get(f"price_model_{i}") or "").strip()
+            model = (form.get(f"price_model_{i}") or "").strip().lower()
             if not model:
                 continue
             entry = {}
-            for key, field in (("in", "input_per_mtok"), ("out", "output_per_mtok")):
+            for key, field in (("in", "input_per_mtok"), ("out", "output_per_mtok"), ("cache", "cache_read_per_mtok")):
                 raw = (form.get(f"price_{key}_{i}") or "").strip()
                 if raw:
                     try:
@@ -373,6 +387,8 @@ class Web:
             if "input_per_mtok" not in entry:
                 raise SwitchboardError(f"{model} needs an input price.")
             out[model] = entry
+        if form.get("restore_prices") == "on":
+            return with_builtin_prices(out)
         if not out:
             raise SwitchboardError("Keep at least one model in the price table.")
         return out
