@@ -176,3 +176,56 @@ def test_plain_evidence_is_encrypted_at_start(store, parts):
     assert store.encrypt_existing() == 1
     assert [f.suffix for f in d.iterdir()] == [".enc"] and store.load("C1", sha) == DOC
     assert store.encrypt_existing() == 0
+
+
+def test_first_saves_in_a_new_case_share_one_key(store, parts, monkeypatch):
+    import threading
+    import time as _t
+    real_put = parts.secrets.put
+    monkeypatch.setattr(parts.secrets, "put", lambda ref, v: (_t.sleep(0.05), real_put(ref, v))[1])
+    shas = []
+    threads = [threading.Thread(target=lambda i=i: shas.append(store.save("C9", {"n": i}))) for i in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(store.load("C9", s)["n"] for s in shas) == [0, 1, 2, 3]
+
+
+def test_case_ids_that_share_a_folder_on_windows_are_refused(state):
+    state.repo.create_case("CaseA", "t", "auto", "admin")
+    for bad in ("casea", "CASEA"):
+        with pytest.raises(Exception, match="already"):
+            state.repo.create_case(bad, "t", "auto", "admin")
+    with pytest.raises(Exception, match="end"):
+        state.repo.create_case("CaseB.", "t", "auto", "admin")
+
+
+def test_purge_refused_when_another_case_shares_the_folder(client, state):
+    with state.db.tx() as c:  # an older install could already hold both
+        c.execute("INSERT INTO case_(id, title, approval_mode, policy_json, status, created_at) "
+                  "VALUES('c1', 't', 'auto', '{}', 'open', '2026-01-01T00:00:00Z')")
+    client.post("/cases/C1/close", data={"csrf": client.csrf})
+    client.get("/cases/C1/export")
+    r = client.post("/cases/C1/purge", data={"csrf": client.csrf, "confirm": "C1"})
+    assert r.status_code == 400 and "c1" in r.text
+
+
+def test_purge_needs_an_export_that_finished(client, state, monkeypatch):
+    qid = state.engine.submit(state.agent, "c1", "users", "p")["query_id"]
+    state.engine.approve("C1", [qid], "admin")
+    state.engine.wait("C1", qid, 5)
+    client.post("/cases/C1/close", data={"csrf": client.csrf})
+    monkeypatch.setattr(export, "build", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("disk full")))
+    with pytest.raises(RuntimeError):
+        client.get("/cases/C1/export")
+    r = client.post("/cases/C1/purge", data={"csrf": client.csrf, "confirm": "C1"})
+    assert r.status_code == 400 and "Export" in r.text
+
+
+def test_purge_refused_while_a_query_is_still_running(client, state):
+    client.post("/cases/C1/close", data={"csrf": client.csrf})
+    client.get("/cases/C1/export")
+    with state.db.tx() as c:
+        c.execute("INSERT INTO query(id, case_id, tool, query_text, purpose, status, created_at) "
+                  "VALUES('Q-009999', 'C1', 'query', 'x', 'p', 'running', '2027-01-01T00:00:00Z')")
+    r = client.post("/cases/C1/purge", data={"csrf": client.csrf, "confirm": "C1"})
+    assert r.status_code == 400 and "running" in r.text

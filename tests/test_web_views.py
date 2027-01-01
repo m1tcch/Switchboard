@@ -108,7 +108,9 @@ def test_export_contains_head_hash(client, state):
     z = zipfile.ZipFile(io.BytesIO(r.content))
     names = z.namelist()
     head = json.loads(z.read("head.json"))
-    assert head["head_hash"] == state.auditor.for_case("C1").verify()["head_hash"]
+    recs = state.auditor.for_case("C1").read_all()
+    assert recs[-1]["action"] == "case.export_completed"  # written after the export, so the export ends just before
+    assert head["head_hash"] == recs[-1]["prev_hash"] == recs[-2]["hash"]
     assert "audit.jsonl" in names and "queries.csv" in names and "findings.json" in names
     assert f"evidence/{q['evidence_sha256']}.json" in names
     assert "T" not in json.dumps([n for n in names if "secret" in n])

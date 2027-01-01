@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import threading
 import re
 import stat
 from pathlib import Path
@@ -32,6 +33,7 @@ class EvidenceStore:
     def __init__(self, root: Path, secrets=None):
         self.root = Path(root)
         self.secrets = secrets  # shortcut: None stores plain JSON (tests of other parts only); the server always passes it
+        self._key_lock = threading.Lock()  # the first saves of a new case run in parallel: one key, not several
 
     def _dir(self, case_id: str) -> Path:
         if not _CASE.match(case_id or ""):
@@ -45,12 +47,13 @@ class EvidenceStore:
 
     def _key(self, case_id: str, create: bool) -> AESGCM | None:
         ref = f"evkey:{case_id}"
-        k = self.secrets.get(ref)
-        if k is None:
-            if not create:
-                return None
-            k = {"k": base64.b64encode(os.urandom(32)).decode()}
-            self.secrets.put(ref, k)
+        with self._key_lock:
+            k = self.secrets.get(ref)
+            if k is None:
+                if not create:
+                    return None
+                k = {"k": base64.b64encode(os.urandom(32)).decode()}
+                self.secrets.put(ref, k)
         return AESGCM(base64.b64decode(k["k"]))
 
     def save(self, case_id: str, doc: dict) -> str:

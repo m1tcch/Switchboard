@@ -194,6 +194,14 @@ class SentinelOneConnector(Connector):
             raise SwitchboardError("limit must be a whole number from 1 to 5000")
         if any(not isinstance(v, (str, int, bool)) or len(str(v)) > 4000 for v in args.values()):
             raise SwitchboardError("lookup arguments must be text, numbers or true/false")
+        allowed = ctx.connection["config"].get("account_ids") or []
+        if allowed:  # a tenant or MSSP token sees every customer: keep lookups to this connection's accounts
+            asked = [a.strip() for a in str(args.get("accountIds", "")).split(",") if a.strip()]
+            outside = [a for a in asked if a not in allowed]
+            if outside:
+                raise SwitchboardError(f"accountIds {', '.join(outside)} are outside this connection's accounts "
+                                       f"({', '.join(allowed)})")
+            args["accountIds"] = ",".join(asked or allowed)
         rows: list[dict] = []
         cursor = None
         while len(rows) < want:
