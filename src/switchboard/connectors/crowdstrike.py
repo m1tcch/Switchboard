@@ -108,6 +108,10 @@ class CrowdStrikeConnector(Connector):
     def base_hosts(self, config: dict) -> set[str]:
         return {CLOUDS[config["cloud"]]}
 
+    def instance_key(self, config: dict) -> str | None:
+        # api.crowdstrike.com serves every customer; the rate limit is per CID, known here only as member_cid
+        return f"crowdstrike:{config['cloud']}:{config['member_cid']}" if config.get("member_cid") else None
+
     @staticmethod
     def _url(cfg: dict, path: str) -> str:
         return f"https://{CLOUDS[cfg['cloud']]}{path}"

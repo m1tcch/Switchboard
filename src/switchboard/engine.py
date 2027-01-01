@@ -89,7 +89,7 @@ def _j(v):
 
 
 class _Limiter:
-    """Per-connection concurrency + 60-second sliding-window rate limit. Waits, never refuses."""
+    """Concurrency + 60-second sliding-window rate limit for one customer platform. Waits, never refuses."""
 
     def __init__(self, concurrency: int, rate_per_min: int):
         self.concurrency, self.rate = concurrency, rate_per_min
@@ -125,7 +125,7 @@ class Engine:
         self.wait_seconds = wait_seconds
         self.pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="sb-query")
         self.futures: dict[tuple[str, str], Future] = {}
-        self.limiters: dict[int, _Limiter] = {}
+        self.limiters: dict[str, _Limiter] = {}
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------ helpers
@@ -134,11 +134,28 @@ class Engine:
                             case.get("policy"), conn.get("policy") if conn else None)
 
     def _limiter(self, conn: dict, policy: Policy) -> _Limiter:
+        """One limiter per customer platform (instance_key), shared across cases at the strictest limit of the
+        open connections that reach it; a connection without an instance key keeps its own."""
+        from . import connectors
+        cn = connectors.get(conn["platform"])
+        key = cn.instance_key(conn["config"])
+        conc, rate = policy.concurrency, policy.rate_per_min
+        if key is None:
+            key = f"conn:{conn['id']}"
+        else:
+            for case in self.repo.list_cases():
+                if case["status"] != "open":
+                    continue
+                for peer in self.repo.list_connections(case["id"]):
+                    if peer["id"] != conn["id"] and peer["platform"] == conn["platform"] \
+                            and cn.instance_key(peer["config"]) == key:
+                        pp = self.policy_for(case, peer)
+                        conc, rate = min(conc, pp.concurrency), min(rate, pp.rate_per_min)
         with self._lock:
-            lim = self.limiters.get(conn["id"])
-            if lim is None or (lim.concurrency, lim.rate) != (policy.concurrency, policy.rate_per_min):
-                lim = _Limiter(policy.concurrency, policy.rate_per_min)
-                self.limiters[conn["id"]] = lim
+            lim = self.limiters.get(key)
+            if lim is None or (lim.concurrency, lim.rate) != (conc, rate):
+                lim = _Limiter(conc, rate)  # shortcut: a changed limit applies to queries that start after it
+                self.limiters[key] = lim
             return lim
 
     @staticmethod
