@@ -4,6 +4,8 @@ import json
 import httpx
 import pytest
 
+from fakes import platform_fields
+
 from switchboard.connectors import sentinel as sn
 from switchboard.connectors.kql import KqlRejected, check_kql
 from switchboard.engine import Engine
@@ -169,7 +171,7 @@ def test_timespan_from_time_range(env):
     assert out["status"] == "succeeded", out
     body = json.loads([r for r in fake.requests if r.url.path.endswith("/query")][-1].content)
     assert body["timespan"] == "2026-12-30T00:00:00Z/2026-12-31T00:00:00Z"
-    assert out["rows"] == [{"User": "alice", "n": 3}]
+    assert platform_fields(out["rows"]) == [{"User": "alice", "n": 3}]
     assert fake.requests[-1].headers["authorization"].startswith("Bearer ")
 
 
@@ -178,7 +180,7 @@ def test_hunting_query(env):
     out = eng.submit(agent, "az", "DeviceInfo | take 1", "devices", time_from="-1d", options={"api": "hunting"})
     body = json.loads(fake.requests[-1].content)
     assert body["Query"] == "DeviceInfo | take 1" and "/" in body["Timespan"]
-    assert out["rows"] == [{"DeviceName": "pc1"}]
+    assert platform_fields(out["rows"]) == [{"DeviceName": "pc1"}]
 
 
 def test_basic_table_is_costly(env):

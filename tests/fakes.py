@@ -87,3 +87,10 @@ def mock_platform(handler=None, calls=None):
         return httpx.Response(200, json={"rows": [{"id": 1}]})
 
     return httpx.MockTransport(_h), calls
+
+
+def platform_fields(rows_or_cols):
+    """Drop Switchboard's sb.* copies (normalize.py) to compare a connector's own output."""
+    if rows_or_cols and isinstance(rows_or_cols[0], dict):
+        return [{k: v for k, v in r.items() if not k.startswith("sb.")} for r in rows_or_cols]
+    return [c for c in rows_or_cols if not c.startswith("sb.")]

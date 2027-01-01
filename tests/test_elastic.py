@@ -4,6 +4,8 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 
+from fakes import platform_fields
+
 from switchboard.connectors import elastic_guard as guard
 from switchboard.connectors.elastic import ElasticConnector
 from switchboard.engine import Engine
@@ -181,7 +183,7 @@ def test_esql_time_filter_injected(parts, monkeypatch):
                      options={"language": "esql"})
     body = json.loads(fake.requests[-1].content)
     assert body["filter"]["range"]["@timestamp"]["gte"] and body["query"].startswith("FROM")
-    assert out["rows"] == [{"host.name": "cdm-ser-las-02", "c": 2}, {"host.name": "phq-ser-inf-01", "c": 0}]
+    assert platform_fields(out["rows"]) == [{"host.name": "cdm-ser-las-02", "c": 2}, {"host.name": "phq-ser-inf-01", "c": 0}]
 
 
 def test_count(parts, monkeypatch):

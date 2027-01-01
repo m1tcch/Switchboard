@@ -408,6 +408,8 @@ class Engine:
             self._fail(case_id, qid, msg[:4000], error_kind=error_kind(e), http_calls=ctx.http_calls,
                        duration_ms=int((time.monotonic() - t0) * 1000))
             return
+        from .normalize import normalize
+        result.columns, result.rows = normalize(result.columns, result.rows)
         doc = {"query_id": qid, "connection": conn["name"], "platform": conn["platform"],
                "request": {"tool": r["tool"], "query": r["query_text"], "options": options,
                            "time_range": [r["time_from"], r["time_to"]] if r["time_from"] else None},

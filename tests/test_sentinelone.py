@@ -3,6 +3,8 @@ import json
 import httpx
 import pytest
 
+from fakes import platform_fields
+
 from switchboard.connectors import sentinelone
 from switchboard.connectors.sentinelone import SentinelOneConnector
 from switchboard.engine import Engine
@@ -127,7 +129,7 @@ def test_powerquery_launch_poll_results_and_finish(parts, fake):
     eng, agent, _ = make(parts, fake)
     out = eng.submit(agent, "s1", PQ, "encoded powershell", "2026-12-31T00:00:00Z", "2026-12-31T06:00:00Z")
     assert out["status"] == "succeeded", out
-    assert out["rows"] == [{"src.process.cmdline": "powershell -enc AAA", "endpoint.name": "dc01"},
+    assert platform_fields(out["rows"]) == [{"src.process.cmdline": "powershell -enc AAA", "endpoint.name": "dc01"},
                            {"src.process.cmdline": "vssadmin delete shadows", "endpoint.name": "fs02"}]
     assert fake.launched == {"queryType": "PQ", "tenant": False, "accountIds": ["111", "222"],
                              "startTime": "2026-12-31T00:00:00Z", "endTime": "2026-12-31T06:00:00Z",
