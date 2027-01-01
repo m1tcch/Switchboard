@@ -19,6 +19,7 @@
 {% endif %}
 <table>
   <tr><th>Purpose</th><td>{{ q.purpose }}</td></tr>
+  <tr><th>Agent</th><td>{{ q.agent or '' }}</td></tr>
   <tr><th>Query</th><td><pre>{{ q.query_text }}</pre></td></tr>
   <tr><th>Options</th><td><code>{{ options_json }}</code></td></tr>
   <tr><th>Time range</th><td>{{ q.time_from or '—' }} → {{ q.time_to or '—' }}</td></tr>

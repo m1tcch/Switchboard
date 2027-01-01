@@ -17,11 +17,11 @@
   </form>{% else %}<h2>Single queries</h2>{% endif %}
   <form method="post" action="/cases/{{ case.id }}/approvals">
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="next" value="{{ next }}">
-    <table><thead><tr><th><span class="sr">Select</span></th><th>Query</th><th>Connection</th><th>Purpose</th><th>Time range</th><th>Query text</th></tr></thead>
+    <table><thead><tr><th><span class="sr">Select</span></th><th>Query</th><th>Connection</th><th>Agent</th><th>Purpose</th><th>Time range</th><th>Query text</th></tr></thead>
     <tbody>{% for q in qs %}
       <tr><td><input type="checkbox" name="ids" value="{{ q.id }}" id="sel-{{ q.id }}" aria-label="Select {{ q.id }}"></td>
         <td><a href="/cases/{{ case.id }}/queries/{{ q.id }}">{{ q.id }}</a>{% if q.error %}<br><small>{{ q.error }}</small>{% endif %}</td>
-        <td>{{ q.connection }}</td><td>{{ q.purpose }}</td>
+        <td>{{ q.connection }}</td><td>{{ q.agent or '' }}</td><td>{{ q.purpose }}</td>
         <td>{{ q.time_from or '—' }}<br>{{ q.time_to or '' }}</td><td class="qtext">{{ q.query_text }}</td></tr>
     {% endfor %}</tbody></table>
     <button name="action" value="approve">Approve selected</button>

@@ -33,8 +33,9 @@ class Views:
         self.repo = web.repo
 
     def _queries(self, case_id: str, status=None, connection=None, group_id=None, text=None, limit=500) -> list[dict]:
-        sql = ("SELECT q.*, cn.name AS connection, cn.platform AS platform FROM query q "
-               "LEFT JOIN connection cn ON cn.id=q.connection_id WHERE q.case_id=?")
+        sql = ("SELECT q.*, cn.name AS connection, cn.platform AS platform, ak.label AS agent FROM query q "
+               "LEFT JOIN connection cn ON cn.id=q.connection_id LEFT JOIN agent_key ak ON ak.id=q.agent_key_id "
+               "WHERE q.case_id=?")
         args: list = [case_id]
         for col, val in (("q.status", status), ("cn.name", connection), ("q.group_id", group_id)):
             if val:
@@ -113,7 +114,8 @@ class Views:
                              "refused": r[3] or 0, "last": r[4], "connections": conns[0], "reauth": conns[1] or 0,
                              "pending": pending[c["id"]]})
         recent = db.execute("SELECT q.id, q.case_id, q.status, q.purpose, q.created_at, q.duration_ms, q.row_count, "
-                            "cn.name AS connection FROM query q LEFT JOIN connection cn ON cn.id=q.connection_id"
+                            "cn.name AS connection, ak.label AS agent FROM query q "
+                            "LEFT JOIN connection cn ON cn.id=q.connection_id LEFT JOIN agent_key ak ON ak.id=q.agent_key_id"
                             + (" WHERE q.case_id=?" if case_id else "") + " ORDER BY q.created_at DESC LIMIT 12",
                             (case_id,) if case_id else ()).fetchall()
         return {"pending": sum(pending.values()), "reauth": reauth, "rerunnable": failed[:10],

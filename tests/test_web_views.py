@@ -219,3 +219,11 @@ def test_version_shown_in_the_admin_ui(client):
     import switchboard
     v = f"v{switchboard.__version__}"
     assert v in client.get("/").text and v in client.get("/login").text
+
+
+def test_query_lists_name_the_agent(client, state):
+    bot = state.repo.resolve_agent_key(state.repo.create_agent_key("C1", "hunter-bot", "admin"))
+    state.engine.submit(bot, "c1", "users", "who is there")
+    for page in ("/", "/cases/C1/queries", "/cases/C1/approvals"):
+        html = client.get(page).text
+        assert "<th>Agent</th>" in html and "<td>hunter-bot</td>" in html, page

@@ -133,11 +133,12 @@ def line(points: list[tuple[str, float]], title: str, money: bool = False) -> st
     """One series over time (e.g. cumulative cost): 2px line, a marker per point with a hover title."""
     if not points:
         return _empty(title)
-    fmt = (lambda v: f"${v:,.2f}") if money else _fmt
+    fmt = (lambda v: f"${v:,.2f}" if v >= 0.1 or v == 0 else f"${v:.4f}") if money else _fmt  # cents hide small spend
     width, plot_h, left, top_pad, bottom = 360, 120, 52, 10, 30
     hi = max(v for _, v in points) or 1
     step = (width - left - 16) / max(len(points) - 1, 1)
-    xy = [(left + i * step, top_pad + plot_h - plot_h * v / hi) for i, (_, v) in enumerate(points)]
+    x0 = left if len(points) > 1 else width - 16  # a lone point sits at "now", clear of the axis labels
+    xy = [(x0 + i * step, top_pad + plot_h - plot_h * v / hi) for i, (_, v) in enumerate(points)]
     base = top_pad + plot_h
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" role="img" viewBox="0 0 {width} {base + bottom}" width="100%">'
            f'<title>{escape(title)}</title>'
@@ -153,10 +154,12 @@ def line(points: list[tuple[str, float]], title: str, money: bool = False) -> st
                    f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3" fill="{SERIES}"/></g>')
         if i % every == 0 and (len(points) - 1 - i) * step > 60 or i == len(points) - 1:
             short = lab[5:] if len(lab) == 10 else lab[5:13].replace("T", " ") + "h"
-            anchor = "end" if i == len(points) - 1 and i else "middle"
+            anchor = "end" if i == len(points) - 1 else "middle"
             out.append(f'<text x="{x:.1f}" y="{base + 16}" text-anchor="{anchor}" {FONT} fill="{INK2}">{escape(short)}</text>')
-    out.append(f'<text x="{xy[-1][0]:.1f}" y="{max(xy[-1][1] - 8, 10):.1f}" text-anchor="end" {FONT} fill="{INK}">'
-               f'{fmt(points[-1][1])}</text></svg>')
+    if fmt(points[-1][1]) != fmt(hi):  # a running total ends at the max: the axis label already says it
+        out.append(f'<text x="{xy[-1][0]:.1f}" y="{max(xy[-1][1] - 8, 10):.1f}" text-anchor="end" {FONT} fill="{INK}">'
+                   f'{fmt(points[-1][1])}</text>')
+    out.append('</svg>')
     return "".join(out)
 
 
