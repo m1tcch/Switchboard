@@ -81,3 +81,24 @@ def test_case_settings_set_an_expiry(client, state):
 def test_closed_case_connections_leave_needs_attention(client, state):
     state.repo.close_case("C1", "admin")
     assert "needs sign-in" not in client.get("/").text
+
+
+def test_no_credential_comes_back_after_close(client, state):
+    conn = state.repo.get_connection("C1", "c1")
+    state.repo.close_case("C1", "admin")
+    with pytest.raises(SwitchboardError, match="closed"):
+        state.repo.put_credential(conn["id"], "api_key", {"api_key": "NEW"}, "admin")
+    state.repo.update_credential_secret(conn["id"], {"api_key": "REFRESHED"})  # a late token refresh
+    assert not state.secrets.exists(f"cred:{conn['id']}")
+    assert state.repo.get_credential(conn["id"]) is None
+
+
+def test_browser_login_link_dies_with_the_case(client, state):
+    import re
+    state.repo.create_connection("C1", "kib", "elastic", {"url": "https://kibana.test", "mode": "kibana"},
+                                 "session_cookie", "admin")
+    client.post("/cases/C1/connections/kib/browser-login", data={"csrf": client.csrf})
+    path = re.search(r"/browser-login/[A-Za-z0-9_-]{20,}", client.get("/cases/C1/connections/kib").text).group(0)
+    state.repo.close_case("C1", "admin")
+    r = client.post(path, json={"cookies": [{"name": "sid", "value": "v"}]})
+    assert r.status_code == 404

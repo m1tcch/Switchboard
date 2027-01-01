@@ -349,7 +349,8 @@ class Web:
 
     def _ticket_connection(self, request: Request) -> dict | None:
         conn_id = self.tickets.get(request.path_params["ticket"])
-        return self.repo.get_connection_by_id(conn_id) if conn_id is not None else None
+        conn = self.repo.get_connection_by_id(conn_id) if conn_id is not None else None
+        return conn if conn and self.repo.get_case(conn["case_id"])["status"] == "open" else None
 
     async def browser_login_info(self, request: Request) -> Response:
         """For the desktop helper, which has the one-time link but no admin session."""

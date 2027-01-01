@@ -106,11 +106,14 @@ class Repo:
     def create_case(self, case_id: str, title: str, approval_mode: str, actor: str) -> dict:
         if not _CASE_ID.match(case_id or ""):
             raise SwitchboardError("Case id may contain letters, digits, '_', '.', '-' (max 64).")
+        if case_id.endswith("."):
+            raise SwitchboardError("Case id must not end with '.' (Windows drops it from folder names).")
         if approval_mode not in APPROVAL_MODES:
             raise SwitchboardError(f"approval_mode must be one of {APPROVAL_MODES}")
         with self.db.tx() as c:
-            if c.execute("SELECT 1 FROM case_ WHERE id=?", (case_id,)).fetchone():
-                raise SwitchboardError(f"Case {case_id} already exists.")
+            same = c.execute("SELECT id FROM case_ WHERE lower(id)=lower(?)", (case_id,)).fetchone()
+            if same:  # Windows and macOS folders ignore case: two such cases would share an evidence folder
+                raise SwitchboardError(f"Case {same[0]} already exists.")
             c.execute("INSERT INTO case_(id, title, approval_mode, policy_json, status, created_at) "
                       "VALUES(?,?,?,?, 'open', ?)", (case_id, title, approval_mode, _j({}), utcnow()))
         self.audit(case_id, "case.created", actor, {"title": title, "approval_mode": approval_mode}, server=True)
@@ -210,10 +213,23 @@ class Repo:
         case = self.get_case(case_id)
         if case["status"] == "open":
             raise SwitchboardError("Close the case before purging its evidence.")
-        actions = [r["action"] for r in self.auditor.for_case(case_id).read_all(verify=False)]
-        closed = max((i for i, a in enumerate(actions) if a == "case.closed"), default=-1)
-        if "case.exported" not in actions[closed + 1:]:
-            raise SwitchboardError("Export the case after closing it, then purge: the export is the only copy left.")
+        twin = self.db.conn.execute("SELECT id FROM case_ WHERE id<>? AND lower(rtrim(id, '.'))=lower(rtrim(?, '.'))",
+                                    (case_id, case_id)).fetchone()
+        if twin:
+            raise SwitchboardError(f"Case {twin[0]} shares this case's evidence folder on this system; purging would "
+                                   "delete its evidence too. Purge by hand after checking the folder.")
+        busy = self.db.conn.execute("SELECT COUNT(*) FROM query WHERE case_id=? AND status IN ('queued', 'running')",
+                                    (case_id,)).fetchone()[0]
+        if busy:
+            raise SwitchboardError(f"{busy} queries of this case are still queued or running: wait for them, export "
+                                   "again, then purge.")
+        recs = self.auditor.for_case(case_id).read_all(verify=False)
+        closed = max((i for i, r in enumerate(recs) if r["action"] == "case.closed"), default=-1)
+        done = [r for r in recs[closed + 1:] if r["action"] == "case.export_completed"]
+        last_result = self.db.conn.execute("SELECT MAX(finished_at) FROM query WHERE case_id=?", (case_id,)).fetchone()[0]
+        if not done or (last_result and last_result > done[-1]["ts"]):
+            raise SwitchboardError("Export the case after closing it (and after its last result), then purge: the "
+                                   "export is the only copy left.")
         n = self.evidence.purge(case_id)
         with self.db.tx() as c:
             c.execute("UPDATE case_ SET purged_at=? WHERE id=?", (utcnow(), case_id))
@@ -334,6 +350,8 @@ class Repo:
     def put_credential(self, conn_id: int, method: str, secret: dict, actor: str,
                        expires_at: str | None = None) -> None:
         cur = self.get_connection_by_id(conn_id)
+        if self.get_case(cur["case_id"])["status"] != "open":
+            raise SwitchboardError("This case is closed: it can't hold sign-ins any more.")
         ref = f"cred:{conn_id}"
         with self.db.tx() as c:
             self.secrets.put(ref, secret)
@@ -347,8 +365,11 @@ class Repo:
                    {"connection": cur["name"], "method": method, "fields": sorted(secret)}, server=True)
 
     def update_credential_secret(self, conn_id: int, secret: dict) -> None:
-        """Refreshed tokens written back by the gateway (no status change)."""
-        self.secrets.put(f"cred:{conn_id}", secret)
+        """Refreshed tokens written back by the gateway (no status change). A credential deleted meanwhile (the case
+        closed, or the analyst removed it) stays deleted."""
+        with self.db.tx() as c:
+            if c.execute("SELECT 1 FROM credential WHERE connection_id=?", (conn_id,)).fetchone():
+                self.secrets.put(f"cred:{conn_id}", secret)
 
     def get_credential(self, conn_id: int) -> dict | None:
         """Internal: gateway only. Never return this to an agent or render it in the UI."""

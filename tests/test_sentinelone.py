@@ -189,3 +189,14 @@ def test_console_login_keeps_token_and_expiry():
         assert c.auth(cred, conn, "sdl").headers["Authorization"] == f"Bearer {jwt}"
         with pytest.raises(SwitchboardError):
             c.sign_in(conn, "console_login", {"username": "ir@acme.test", "password": "bad"}, http)
+
+
+def test_lookups_stay_inside_the_configured_accounts(parts, fake):
+    eng, agent, _ = make(parts, fake)  # configured for accounts 111 and 222
+    out = eng.submit(agent, "s1", "threats", "threats", tool="lookup", options={"limit": 1})
+    assert out["status"] == "succeeded", out
+    assert fake.requests[-1].url.params["accountIds"] == "111,222"
+    out = eng.submit(agent, "s1", "threats", "threats", tool="lookup", options={"limit": 1, "accountIds": "222"})
+    assert out["status"] == "succeeded" and fake.requests[-1].url.params["accountIds"] == "222"
+    out = eng.submit(agent, "s1", "threats", "other customer", tool="lookup", options={"accountIds": "999"})
+    assert out["status"] in ("failed", "refused") and "999" in (out.get("error") or out.get("reason") or "")

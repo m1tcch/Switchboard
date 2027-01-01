@@ -13,7 +13,7 @@ from starlette.routing import Route
 from .. import export, metrics
 from ..engine import rerun_advice
 from ..cases import HYPOTHESIS_STATUSES
-from ..util import NotFound, SwitchboardError, utcnow
+from ..util import NotFound, SwitchboardError, sha256_hex, utcnow
 from . import charts
 
 ACTOR = "admin"
@@ -292,6 +292,7 @@ class Views:
         self.repo.get_case(cid)
         self.repo.audit(cid, "case.exported", ACTOR, {})  # first, so the exported log and head hash include it
         data = export.build(self.s, cid, self._queries(cid, limit=10_000_000), QUERY_COLS)
+        self.repo.audit(cid, "case.export_completed", ACTOR, {"bytes": len(data), "sha256": sha256_hex(data)})
         return Response(data, media_type="application/zip",
                         headers={"Content-Disposition": f'attachment; filename="switchboard-{cid}.zip"'})
 
