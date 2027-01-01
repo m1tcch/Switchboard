@@ -38,8 +38,7 @@
   {% if pending %}<li><a href="/approvals">{{ pending }} quer{{ 'y' if pending == 1 else 'ies' }} waiting for approval</a></li>{% endif %}
   {% for c in reauth %}<li><a href="/cases/{{ c.case_id }}">{{ c.case_id }} / {{ c.name }}</a> ({{ c.platform }}) needs sign-in: {{ c.status_detail or c.status }}</li>{% endfor %}
   {% for q in rerunnable %}<li><a href="/cases/{{ q.case_id }}/queries/{{ q.id }}">{{ q.case_id }} {{ q.id }}</a> failed and can be rerun: <span class="meta">{{ q.error|truncate(90) }}</span></li>{% endfor %}
-  {% if proposed %}<li>{{ proposed }} finding{{ 's' if proposed != 1 }} proposed by agents, waiting for review</li>{% endif %}
-  {% if not (pending or reauth or rerunnable or proposed) %}<li class="meta">Nothing needs you right now.</li>{% endif %}
+  {% if not (pending or reauth or rerunnable) %}<li class="meta">Nothing needs you right now.</li>{% endif %}
 </ul>
 </section>
 

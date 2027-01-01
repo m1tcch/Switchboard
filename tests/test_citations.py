@@ -56,12 +56,3 @@ def test_citation_needs_fields_and_one_citation(repo, parts):
         citations.verify(repo, "CASE1", [])
     with pytest.raises(Refused):
         citations.verify(repo, "CASE1", [{"query_id": "Q-000001", "row": 0, "fields": {}}])
-
-
-def test_record_finding_and_review(repo, parts):
-    _seed(repo, parts)
-    g = repo.create_group("CASE1", "hypothesis", "H", "", None, "admin")
-    fid = repo.record_finding("CASE1", g["id"], "bob ran 7", [{"query_id": "Q-000001", "row": 1, "fields": {"count": 7}}], "agent:x")
-    repo.review_finding("CASE1", fid, "confirmed", "ok", "admin")
-    f = repo.list_findings("CASE1")[0]
-    assert f["status"] == "confirmed" and f["citations"][0]["evidence_sha256"]

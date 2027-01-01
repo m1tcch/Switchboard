@@ -8,7 +8,6 @@
 <p class="tabs">
   <a href="/cases/{{ case.id }}/approvals">Approvals</a>
   <a href="/cases/{{ case.id }}/history">Query history</a>
-  <a href="/cases/{{ case.id }}/findings">Findings</a>
   <a href="/cases/{{ case.id }}/keys">Agent keys ({{ keys|selectattr('revoked_at', 'none')|list|length }} active)</a>
   <a href="/cases/{{ case.id }}/groups">Groups</a>
   <a href="/cases/{{ case.id }}/audit">Audit log</a>
